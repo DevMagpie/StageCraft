@@ -1,0 +1,872 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  Edit3,
+  FileText,
+  History,
+  Layers,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { api } from '../api/client';
+import type {
+  BeatSlotState,
+  BeatWorkspaceState,
+  ContextBreakdown,
+  DownstreamChangeMode,
+  GitCommitSuggestion,
+  SavedRunRecord,
+} from '../shared/types';
+
+interface BeatProseWorkspaceProps {
+  projectName: string;
+  stagePath: string;
+  onContextBreakdownChange: (breakdown: ContextBreakdown | null) => void;
+  onMutated: (commitSuggestion: GitCommitSuggestion | null) => Promise<void>;
+  onOpenParentStage: (targetStagePath: string) => void;
+}
+
+const DOWNSTREAM_OPTIONS: Array<{
+  mode: DownstreamChangeMode;
+  title: string;
+  description: string;
+  recommended?: boolean;
+}> = [
+  {
+    mode: 'reset_later',
+    title: 'Delete later beats for re-generation',
+    description:
+      'Archives active runs on later beats as rejected so drafts remain recoverable in Saved Runs, resetting those slots to empty.',
+    recommended: true,
+  },
+  {
+    mode: 'mark_stale',
+    title: 'Mark later beats as stale for review',
+    description:
+      'Keeps all later beat drafts intact and flags them as stale so you can review or rewrite only what drifted.',
+  },
+  {
+    mode: 'resummarize_only',
+    title: 'Only re-run summarization',
+    description:
+      'Refreshes scene_delta.md from the current beats without altering or flagging later beat prose.',
+  },
+  {
+    mode: 'ignore',
+    title: '“Trust me” — ignore change',
+    description:
+      'Leaves later beats untouched and clears any stale flags on them.',
+  },
+];
+
+function formatBeatStatus(status: BeatSlotState['status']): string {
+  switch (status) {
+    case 'accepted':
+      return 'Accepted';
+    case 'manual':
+      return 'Manual';
+    case 'pending':
+      return 'Pending';
+    case 'rejected':
+      return 'Rejected';
+    default:
+      return 'Empty';
+  }
+}
+
+export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
+  projectName,
+  stagePath,
+  onContextBreakdownChange,
+  onMutated,
+  onOpenParentStage,
+}) => {
+  const [state, setState] = useState<BeatWorkspaceState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyBeatIndex, setBusyBeatIndex] = useState<number | null>(null);
+  const [assembling, setAssembling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [selectedRunByBeat, setSelectedRunByBeat] = useState<Record<number, number | null>>({});
+  const [promptByBeat, setPromptByBeat] = useState<Record<number, string>>({});
+  const [editingBeatIndex, setEditingBeatIndex] = useState<number | null>(null);
+  const [manualDraftByBeat, setManualDraftByBeat] = useState<Record<number, string>>({});
+
+  const [showAssembledPanel, setShowAssembledPanel] = useState(false);
+  const [downstreamModalBeat, setDownstreamModalBeat] = useState<number | null>(null);
+  const [applyingDownstream, setApplyingDownstream] = useState(false);
+  const [activeBeatFocus, setActiveBeatFocus] = useState<number>(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToTop = () => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const loadBeats = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getBeats(projectName, stagePath);
+      setState(res.state);
+      setSelectedRunByBeat((prev) => {
+        const next: Record<number, number | null> = { ...prev };
+        for (const slot of res.state.beats) {
+          const currentSelected = prev[slot.beat.index];
+          const stillExists =
+            currentSelected != null &&
+            slot.runs.some((r) => r.runIndex === currentSelected);
+          if (!stillExists) {
+            next[slot.beat.index] =
+              slot.activeRun?.runIndex ?? slot.runs[0]?.runIndex ?? null;
+          }
+        }
+        return next;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setEditingBeatIndex(null);
+    setNotice(null);
+    setShowAssembledPanel(false);
+    setDownstreamModalBeat(null);
+    loadBeats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectName, stagePath]);
+
+  const focusedSlot = useMemo(
+    () => state?.beats.find((b) => b.beat.index === activeBeatFocus) ?? state?.beats[0] ?? null,
+    [state, activeBeatFocus]
+  );
+
+  useEffect(() => {
+    if (!focusedSlot) return;
+    let cancelled = false;
+    const customPrompt = promptByBeat[focusedSlot.beat.index] ?? '';
+    const promptText =
+      customPrompt ||
+      `Beat ${focusedSlot.beat.index} (${focusedSlot.beat.title}): ${focusedSlot.beat.intent}`;
+    api
+      .estimateContext(projectName, stagePath, [], promptText, [])
+      .then((res) => {
+        if (!cancelled) onContextBreakdownChange(res.breakdown);
+      })
+      .catch(() => {
+        if (!cancelled) onContextBreakdownChange(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectName, stagePath, focusedSlot, promptByBeat, onContextBreakdownChange]);
+
+  const getDisplayedRun = (slot: BeatSlotState): SavedRunRecord | null => {
+    const selectedIdx = selectedRunByBeat[slot.beat.index];
+    if (selectedIdx != null) {
+      const found = slot.runs.find((r) => r.runIndex === selectedIdx);
+      if (found) return found;
+    }
+    return slot.activeRun ?? slot.runs[0] ?? null;
+  };
+
+  const hasLaterActiveBeats = (beatIndex: number): boolean => {
+    if (!state) return false;
+    return state.beats.some((s) => s.beat.index > beatIndex && s.activeRun !== null);
+  };
+
+  const handleDraftBeat = async (beatIndex: number) => {
+    setBusyBeatIndex(beatIndex);
+    setActiveBeatFocus(beatIndex);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.runBeat(projectName, beatIndex, {
+        stagePath,
+        prompt: promptByBeat[beatIndex]?.trim() || undefined,
+      });
+      setState(res.state);
+      setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
+      setEditingBeatIndex(null);
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBeatIndex(null);
+    }
+  };
+
+  const handleFailAndRetry = async (slot: BeatSlotState, run: SavedRunRecord) => {
+    const beatIndex = slot.beat.index;
+    setBusyBeatIndex(beatIndex);
+    setActiveBeatFocus(beatIndex);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.updateBeatRun(projectName, beatIndex, run.runIndex, {
+        stagePath,
+        status: 'rejected',
+      });
+      const res = await api.runBeat(projectName, beatIndex, {
+        stagePath,
+        prompt: promptByBeat[beatIndex]?.trim() || undefined,
+      });
+      setState(res.state);
+      setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
+      setNotice(
+        `Rejected run #${run.runIndex} (preserved in Saved Runs) and drafted run #${res.run.runIndex} for Beat ${beatIndex}.`
+      );
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBeatIndex(null);
+    }
+  };
+
+  const handleUpdateRunStatus = async (
+    beatIndex: number,
+    runIndex: number,
+    status: 'accepted' | 'rejected'
+  ) => {
+    setBusyBeatIndex(beatIndex);
+    setActiveBeatFocus(beatIndex);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.updateBeatRun(projectName, beatIndex, runIndex, {
+        stagePath,
+        status,
+      });
+      setState(res.state);
+      setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
+      if (status === 'accepted') {
+        const nextSlot = res.state.beats.find((b) => b.beat.index === beatIndex + 1);
+        if (nextSlot) setActiveBeatFocus(nextSlot.beat.index);
+      }
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBeatIndex(null);
+    }
+  };
+
+  const handleDismissWarning = async (beatIndex: number, runIndex: number) => {
+    setBusyBeatIndex(beatIndex);
+    setError(null);
+    try {
+      const res = await api.updateBeatRun(projectName, beatIndex, runIndex, {
+        stagePath,
+        dismissWarning: true,
+      });
+      setState(res.state);
+      setNotice(`Ignored upward Delta Sync warning on Beat ${beatIndex} run #${runIndex}.`);
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBeatIndex(null);
+    }
+  };
+
+  const handleSaveManual = async (beatIndex: number) => {
+    const text = (manualDraftByBeat[beatIndex] ?? '').trim();
+    if (!text) return;
+    setBusyBeatIndex(beatIndex);
+    setActiveBeatFocus(beatIndex);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.saveManualBeat(projectName, beatIndex, {
+        stagePath,
+        output: text,
+      });
+      setState(res.state);
+      setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
+      setEditingBeatIndex(null);
+      setNotice(`Saved manual prose as run #${res.run.runIndex} for Beat ${beatIndex}.`);
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyBeatIndex(null);
+    }
+  };
+
+  const handleApplyDownstreamMode = async (
+    beatIndex: number,
+    mode: DownstreamChangeMode
+  ) => {
+    setApplyingDownstream(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.applyDownstreamBeats(projectName, beatIndex, {
+        stagePath,
+        mode,
+      });
+      setState(res.state);
+      setDownstreamModalBeat(null);
+      if (mode === 'reset_later') {
+        setSelectedRunByBeat((prev) => {
+          const next = { ...prev };
+          for (const slot of res.state.beats) {
+            if (slot.beat.index > beatIndex) {
+              next[slot.beat.index] = null;
+            }
+          }
+          return next;
+        });
+      }
+      if (mode === 'resummarize_only') {
+        setShowAssembledPanel(true);
+        scrollToTop();
+      }
+      setNotice(res.result.summary);
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingDownstream(false);
+    }
+  };
+
+  const handleAssembleScene = async () => {
+    setAssembling(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.assembleScene(projectName, stagePath);
+      setState(res.state);
+      setShowAssembledPanel(true);
+      scrollToTop();
+      setNotice(
+        res.assembled.missingOrStaleIndices.length > 0
+          ? `Assembled scene prose (note: beats ${res.assembled.missingOrStaleIndices.join(', ')} are missing or stale).`
+          : 'Assembled scene_assembled.md and updated scene_delta.md.'
+      );
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAssembling(false);
+    }
+  };
+
+  const openManualEditor = (slot: BeatSlotState) => {
+    const displayed = getDisplayedRun(slot);
+    setManualDraftByBeat((prev) => ({
+      ...prev,
+      [slot.beat.index]: prev[slot.beat.index] ?? displayed?.output ?? '',
+    }));
+    setEditingBeatIndex(editingBeatIndex === slot.beat.index ? null : slot.beat.index);
+    setActiveBeatFocus(slot.beat.index);
+  };
+
+  const acceptedCount =
+    state?.beats.filter((b) => b.status === 'accepted' || b.status === 'manual').length ?? 0;
+  const totalBeats = state?.beats.length ?? 0;
+
+  return (
+    <div className="h-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden">
+      {/* Header */}
+      <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Beat-to-Prose Studio
+            </h2>
+          </div>
+          <p
+            title={`${stagePath} · ${state?.beatsSourcePath ?? ''}`}
+            className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate max-w-[460px]"
+          >
+            {stagePath.split('/').slice(-4).join('/')} · story_beats.yaml · {acceptedCount}/{totalBeats} accepted
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showAssembledPanel;
+              setShowAssembledPanel(next);
+              if (next) scrollToTop();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+            {showAssembledPanel ? 'Hide Assembled' : 'View Assembled'}
+          </button>
+          <button
+            type="button"
+            disabled={assembling || loading}
+            onClick={handleAssembleScene}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+            {assembling ? 'Assembling...' : 'Assemble Scene'}
+          </button>
+        </div>
+      </div>
+
+      {/* Main scroll area */}
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-5 space-y-4">
+        {error && (
+          <div
+            role="alert"
+            className="rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/70 px-4 py-3 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <div className="font-semibold">Beat Studio Error</div>
+              <div className="mt-0.5">{error}</div>
+            </div>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 text-xs text-slate-700 dark:text-slate-300 flex items-center justify-between gap-3"
+          >
+            <span>{notice}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={() => setNotice(null)}
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Ignorable Upward Delta Sync Warnings */}
+        {state && state.upwardWarnings.length > 0 && (
+          <section
+            aria-label="Upward Delta Sync Warnings"
+            data-testid="upward-warnings-banner"
+            className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                Upward Delta Sync Warnings ({state.upwardWarnings.length}) — non-blocking
+              </span>
+            </div>
+            <div className="space-y-2">
+              {state.upwardWarnings.map((item) => (
+                <div
+                  key={`${item.beatIndex}-${item.runIndex}`}
+                  className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-amber-200/70 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono font-semibold">
+                      Beat {item.beatIndex} · Run #{item.runIndex}
+                    </span>
+                    <span aria-hidden="true" className="mx-1.5 text-amber-600 dark:text-amber-400">
+                      ·
+                    </span>
+                    <span>Target: </span>
+                    <span className="font-mono">{item.warning.targetLabel}</span>
+                    <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                      {item.warning.summary}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenParentStage(item.warning.targetStagePath)}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-400 dark:border-amber-700 bg-white/80 dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                    >
+                      <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                      Open Parent Sync
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyBeatIndex === item.beatIndex}
+                      onClick={() => handleDismissWarning(item.beatIndex, item.runIndex)}
+                      className="rounded-md bg-amber-700 dark:bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-800 dark:hover:bg-amber-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      Ignore Warning
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Assembled Scene & Delta Summary Drawer */}
+        {showAssembledPanel && state && (
+          <section
+            data-testid="assembled-scene-panel"
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4"
+          >
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono">
+                  scene_assembled.md
+                </h3>
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 max-h-72 overflow-y-auto font-serif text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
+                  {state.assembledProse || 'No assembled prose yet. Click Assemble Scene after drafting beats.'}
+                </div>
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono">
+                  scene_delta.md
+                </h3>
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 max-h-72 overflow-y-auto font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                  {state.deltaSummary || 'No scene delta summary generated yet.'}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {loading && !state ? (
+          <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+            Loading story beats...
+          </div>
+        ) : (
+          state?.beats.map((slot) => {
+            const idx = slot.beat.index;
+            const displayedRun = getDisplayedRun(slot);
+            const isBusy = busyBeatIndex === idx;
+            const isEditing = editingBeatIndex === idx;
+            const isFocused = activeBeatFocus === idx;
+
+            return (
+              <section
+                key={idx}
+                data-testid={`beat-card-${idx}`}
+                onClick={() => setActiveBeatFocus(idx)}
+                className={`rounded-lg border bg-white dark:bg-slate-900 p-4 space-y-3 ${
+                  isFocused
+                    ? 'border-blue-500 dark:border-blue-600'
+                    : 'border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                {/* Beat Header */}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Beat {idx}: {slot.beat.title}
+                      </h3>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                        ·
+                      </span>
+                      <span
+                        data-testid={`beat-status-${idx}`}
+                        className={`font-medium ${
+                          slot.status === 'accepted' || slot.status === 'manual'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : slot.status === 'rejected'
+                            ? 'text-red-700 dark:text-red-400'
+                            : slot.status === 'pending'
+                            ? 'text-blue-700 dark:text-blue-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {formatBeatStatus(slot.status)}
+                      </span>
+                      {slot.stale && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                            ·
+                          </span>
+                          <span
+                            data-testid={`beat-stale-${idx}`}
+                            className="font-semibold text-amber-700 dark:text-amber-400"
+                          >
+                            Stale
+                          </span>
+                        </>
+                      )}
+                      {slot.beat.targetWords ? (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                            ·
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            ~{slot.beat.targetWords}w
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {slot.beat.intent}
+                    </p>
+                    {(slot.beat.activeCharacters?.length || slot.beat.cues?.length) ? (
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {slot.beat.activeCharacters?.length
+                          ? `Cast: ${slot.beat.activeCharacters.join(', ')}`
+                          : ''}
+                        {slot.beat.activeCharacters?.length && slot.beat.cues?.length
+                          ? ' · '
+                          : ''}
+                        {slot.beat.cues?.length
+                          ? `Cues: ${slot.beat.cues.join('; ')}`
+                          : ''}
+                      </p>
+                    ) : null}
+                    {slot.stale && slot.staleReason && (
+                      <p className="text-xs text-amber-700 dark:text-amber-400">
+                        {slot.staleReason}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Saved Runs Dropdown */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <History className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                    <label
+                      htmlFor={`beat-runs-${idx}`}
+                      className="text-[11px] text-slate-500 dark:text-slate-400"
+                    >
+                      Runs ({slot.runs.length})
+                    </label>
+                    <select
+                      id={`beat-runs-${idx}`}
+                      aria-label={`Saved runs for Beat ${idx}`}
+                      value={displayedRun ? String(displayedRun.runIndex) : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedRunByBeat((prev) => ({
+                          ...prev,
+                          [idx]: val === '' ? null : Number(val),
+                        }));
+                        setEditingBeatIndex(null);
+                      }}
+                      className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                    >
+                      {slot.runs.length === 0 && <option value="">None</option>}
+                      {slot.runs.map((r) => (
+                        <option key={r.runIndex} value={String(r.runIndex)}>
+                          #{r.runIndex} [{r.status}] · {r.model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Optional Per-Beat Prompt Directive */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    aria-label={`Custom directive for Beat ${idx}`}
+                    value={promptByBeat[idx] ?? ''}
+                    onChange={(e) =>
+                      setPromptByBeat((prev) => ({ ...prev, [idx]: e.target.value }))
+                    }
+                    placeholder="Optional tone/detail directive (include [warn] to test upward Delta Sync warning)..."
+                    className="flex-1 min-w-[220px] rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                {/* Prose Output or Manual Editor */}
+                {isEditing ? (
+                  <div className="space-y-2">
+                    <textarea
+                      aria-label={`Manual prose editor for Beat ${idx}`}
+                      rows={6}
+                      value={manualDraftByBeat[idx] ?? ''}
+                      onChange={(e) =>
+                        setManualDraftByBeat((prev) => ({ ...prev, [idx]: e.target.value }))
+                      }
+                      placeholder="Write or rewrite this beat manually..."
+                      className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingBeatIndex(null)}
+                        className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || !(manualDraftByBeat[idx] ?? '').trim()}
+                        onClick={() => handleSaveManual(idx)}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        Save Manual Beat
+                      </button>
+                    </div>
+                  </div>
+                ) : displayedRun ? (
+                  <div
+                    data-testid={`beat-prose-${idx}`}
+                    className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap"
+                  >
+                    {displayedRun.output}
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-dashed border-slate-200 dark:border-slate-800 px-3.5 py-4 text-xs text-slate-500 dark:text-slate-400">
+                    Not drafted yet. Draft with AI or write this beat manually before continuing.
+                  </div>
+                )}
+
+                {/* Per-Beat Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDraftBeat(idx)}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                      {isBusy ? 'Working...' : displayedRun ? 'Draft New Attempt' : `Draft Beat ${idx}`}
+                    </button>
+
+                    {displayedRun && displayedRun.status !== 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleFailAndRetry(slot, displayedRun)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                        Fail &amp; Retry
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => openManualEditor(slot)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      {isEditing ? 'Close Editor' : 'Manual Write'}
+                    </button>
+
+                    {displayedRun && hasLaterActiveBeats(idx) && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setDownstreamModalBeat(idx)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-amber-400 dark:border-amber-700 px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/60 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                        Regenerate from Beat {idx}
+                      </button>
+                    )}
+                  </div>
+
+                  {displayedRun && !isEditing && (
+                    <div className="flex items-center gap-2">
+                      {displayedRun.status !== 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleUpdateRunStatus(idx, displayedRun.runIndex, 'rejected')}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5 text-red-500" aria-hidden="true" />
+                          Reject
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUpdateRunStatus(idx, displayedRun.runIndex, 'accepted')}
+                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        {displayedRun.status === 'accepted' ? 'Accepted' : 'Accept & Next'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            );
+          })
+        )}
+      </div>
+
+      {/* 4-Mode Downstream Change Modal */}
+      {downstreamModalBeat !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="downstream-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <h3
+                id="downstream-modal-title"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+              >
+                Regenerate from Beat {downstreamModalBeat}
+              </h3>
+              <button
+                type="button"
+                aria-label="Cancel downstream action"
+                onClick={() => setDownstreamModalBeat(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Later beats after Beat {downstreamModalBeat} already contain drafted prose. Choose how Stagecraft should handle those downstream beats:
+              </p>
+              <div className="space-y-2">
+                {DOWNSTREAM_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    disabled={applyingDownstream}
+                    data-testid={`downstream-mode-${opt.mode}`}
+                    onClick={() => handleApplyDownstreamMode(downstreamModalBeat, opt.mode)}
+                    className="w-full text-left rounded-md border border-slate-200 dark:border-slate-700 hover:border-blue-500 dark:hover:border-blue-500 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-0.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {opt.title}
+                      {opt.recommended ? (
+                        <span className="ml-2 font-mono text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                          Recommended
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      {opt.description}
+                    </p>
+                  </button>
+                ))}
+              </div>
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={applyingDownstream}
+                  onClick={() => setDownstreamModalBeat(null)}
+                  className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

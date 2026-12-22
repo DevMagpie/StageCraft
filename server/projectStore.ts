@@ -1,0 +1,820 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import YAML from 'yaml';
+import type {
+  EffectiveSettings,
+  ProjectSummary,
+  RegistryConfig,
+  RunStatus,
+  SavedRunRecord,
+  SettingValueMap,
+  StageFileEntry,
+  StageNode,
+  UpwardWarning,
+} from '../src/shared/types.ts';
+import {
+  buildAncestorStagePaths,
+  resolveEffectiveSettings,
+  type OverrideLayer,
+} from './overrides.ts';
+import {
+  assertPathInside,
+  classifyPrefix,
+  ITERATION_DIR_RE,
+  normalizeStageId,
+  resolveStageDirectory,
+  validateFileName,
+  validateProjectName,
+  validateToolOrStepFolderName,
+} from './pathSafety.ts';
+import { commitProjectChanges, getUncommittedCount, hasGitRepo, initGitRepo } from './gitService.ts';
+import { extractStageIdFromPath, resolveStageTemplateChain } from './stageTemplates.ts';
+import { DEFAULT_REGISTRY } from './registry.ts';
+import { DEFAULT_STORY_BEATS } from './beatStore.ts';
+
+const STARTER_PROJECT = 'Harbor_Chronicle';
+
+const STARTER_OUTLINE = `# Harbor Chronicle — Project Brief
+
+A quiet maritime mystery set in Port Veridian, where a tidal observatory logs anomalous acoustic signals beneath the harbor floor.
+`;
+
+const STARTER_PREMISE = `# St_0 — Premise, Intent & Style
+
+## Premise
+Maren Solis records a repeating three-beat acoustic signal beneath the fog-bound harbor of Port Veridian, drawing out old secrets buried beneath the pier.
+
+## Voice & Style Guardrails
+- Close third-person POV, past tense.
+- Grounded, sensory maritime prose; avoid melodrama.
+- Keep dialogue sparse and subtext-heavy.
+`;
+
+const STARTER_STYLE_YAML = `pov: "close third-person"
+tense: "past"
+tone: "grounded, atmospheric, restrained"
+avoid:
+  - "over-explaining mysteries too early"
+  - "purple prose"
+`;
+
+export async function ensureStarterProject(projectsDir: string): Promise<void> {
+  await fs.mkdir(projectsDir, { recursive: true });
+  const entries = await fs.readdir(projectsDir, { withFileTypes: true });
+  const projectDirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.'));
+  if (projectDirs.length === 0) {
+    await createProject(projectsDir, STARTER_PROJECT, true);
+  }
+}
+
+export async function listProjects(projectsDir: string): Promise<ProjectSummary[]> {
+  await fs.mkdir(projectsDir, { recursive: true });
+  const entries = await fs.readdir(projectsDir, { withFileTypes: true });
+  const summaries: ProjectSummary[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const projectDir = assertPathInside(projectsDir, path.join(projectsDir, entry.name));
+    const stat = await fs.stat(projectDir);
+    const hasGit = await hasGitRepo(projectDir);
+    const uncommittedCount = await getUncommittedCount(projectDir);
+    const stageCount = await countStageIterations(projectDir);
+    summaries.push({
+      name: entry.name,
+      createdAt: stat.birthtime.toISOString(),
+      stageCount,
+      hasGit,
+      uncommittedCount,
+    });
+  }
+
+  return summaries.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function countStageIterations(dir: string): Promise<number> {
+  let count = 0;
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith('St_')) {
+      const stageFolder = path.join(dir, entry.name);
+      const iters = await fs.readdir(stageFolder, { withFileTypes: true });
+      for (const iter of iters) {
+        if (iter.isDirectory() && ITERATION_DIR_RE.test(iter.name)) {
+          count += 1 + (await countStageIterations(path.join(stageFolder, iter.name)));
+        }
+      }
+    }
+  }
+  return count;
+}
+
+export async function createProject(
+  projectsDir: string,
+  rawName: string,
+  seedStarterFiles = true
+): Promise<ProjectSummary> {
+  const name = validateProjectName(rawName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, name));
+
+  try {
+    await fs.access(projectDir);
+    throw new Error(`Project "${name}" already exists.`);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('already exists')) throw err;
+  }
+
+  await fs.mkdir(projectDir, { recursive: true });
+
+  if (seedStarterFiles) {
+    // Strictly parent-nested data tree following St_0 -> St_1 -> {St_2, St_3, St_4 -> {St_5, St_6, St_7 -> {St_8, St_9, St_10 -> {St_11, St_12}}}}
+    await fs.writeFile(path.join(projectDir, 'outline.md'), STARTER_OUTLINE, 'utf8');
+
+    const st0 = path.join(projectDir, 'St_0', '0');
+    const st1 = path.join(st0, 'St_1', '0');
+    const st2 = path.join(st1, 'St_2', '0');
+    const st3 = path.join(st1, 'St_3', '0');
+    const st4 = path.join(st1, 'St_4', '0');
+    const st5 = path.join(st4, 'St_5', '0');
+    const st6 = path.join(st4, 'St_6', '0');
+    const st7 = path.join(st4, 'St_7', '0');
+    const st8 = path.join(st7, 'St_8', '0');
+    const st9 = path.join(st7, 'St_9', '0');
+    const st10 = path.join(st7, 'St_10', '0');
+    const st11 = path.join(st10, 'St_11', '0');
+    const st12 = path.join(st10, 'St_12', '0');
+
+    for (const d of [st0, st1, st2, st3, st4, st5, st6, st7, st8, st9, st10, st11, st12]) {
+      await fs.mkdir(d, { recursive: true });
+    }
+
+    await fs.writeFile(path.join(st0, 'premise.md'), STARTER_PREMISE, 'utf8');
+    await fs.writeFile(path.join(st0, 'style_guide.yaml'), STARTER_STYLE_YAML, 'utf8');
+    await fs.writeFile(
+      path.join(st1, 'macro_narrative.md'),
+      '# Macro Outline (St_1/0)\n\nAct I: Discovery of the pulse. Act II: Mapping the submerged wreck. Act III: Reckoning with the harbor archive.\n',
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st2, 'plot_points.yaml'),
+      YAML.stringify({
+        milestones: [
+          { id: 'PP_1', summary: 'Maren logs the first anomalous three-beat signal.' },
+          { id: 'PP_2', summary: 'Capt. Vane warns her off the southern sounding line.' },
+        ],
+      }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st3, 'world_index.yaml'),
+      YAML.stringify({
+        locations: [{ name: 'Port Veridian', notes: 'Terraced basalt cliffs over a deep-water sound.' }],
+        characters: [
+          { name: 'Maren Solis', role: 'Acoustic archivist' },
+          { name: 'Capt. Tomas Vane', role: 'Harbor pilot' },
+        ],
+      }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st4, 'arc_outline.md'),
+      '# Arc 0 — First Echo\n\nCovers the discovery of the pulse and the town’s initial hush.\n',
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st5, 'arc_plot_points.yaml'),
+      YAML.stringify({ plot_points: ['Signal detected at dawn', 'Vane confronts Maren on the pier'] }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st6, 'arc_characters.yaml'),
+      YAML.stringify({ active_cast: ['Maren Solis', 'Capt. Tomas Vane'] }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st7, 'chapter_outline.md'),
+      '# Chapter 1 — Low Water\n\nPOV: Maren Solis. Establish the observatory routine and the first anomalous drum reading.\n',
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st8, 'chapter_plot_points.yaml'),
+      YAML.stringify({ events: ['Pier arrival', 'Drum chart anomaly', 'Vane’s quiet warning'] }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st9, 'chapter_setting.md'),
+      '# Chapter 1 Setting Packet\n\nPre-dawn sea fog, salt-crusted basalt steps, warm brass lantern, humming hydrophone rack.\n',
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st10, 'scene_outline.md'),
+      '# Scene 1 — The Drum Chart\n\nGoal: Complete routine check. Conflict: Abnormal signal + Vane’s deflection. Outcome: Yes-but (new unanswered question).\n',
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st11, 'story_beats.yaml'),
+      YAML.stringify({ beats: DEFAULT_STORY_BEATS }),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(st12, 'notes.md'),
+      '# Beat to Prose (St_12/0)\n\nDraft each beat from sibling St_11/0/story_beats.yaml individually using Beat-to-Prose Studio.\n',
+      'utf8'
+    );
+  } else {
+    await fs.writeFile(
+      path.join(projectDir, 'outline.md'),
+      `# ${name} — Project Outline\n\nInitial outline and notes.\n`,
+      'utf8'
+    );
+  }
+
+  await initGitRepo(projectDir);
+  await commitProjectChanges(projectDir, `Initialize project ${name}`);
+
+  const stat = await fs.stat(projectDir);
+  return {
+    name,
+    createdAt: stat.birthtime.toISOString(),
+    stageCount: await countStageIterations(projectDir),
+    hasGit: true,
+    uncommittedCount: await getUncommittedCount(projectDir),
+  };
+}
+
+export async function deleteProject(projectsDir: string, rawName: string): Promise<void> {
+  const name = validateProjectName(rawName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, name));
+  await fs.rm(projectDir, { recursive: true, force: true });
+}
+
+async function countActiveUpwardWarningsInDir(dir: string): Promise<number> {
+  let count = 0;
+  async function scanRunContainer(container: string) {
+    let entries: Array<{ name: string; isDirectory: () => boolean }> = [];
+    try {
+      entries = await fs.readdir(container, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || !ITERATION_DIR_RE.test(e.name)) continue;
+      const metaPath = path.join(container, e.name, 'meta.yaml');
+      try {
+        const meta = (YAML.parse(await fs.readFile(metaPath, 'utf8')) ?? {}) as Partial<SavedRunRecord>;
+        if (meta.upwardWarning && !meta.upwardWarning.dismissed) {
+          count += 1;
+        }
+      } catch {
+        // Ignore unreadable metadata
+      }
+    }
+  }
+
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    if (e.name.startsWith('To_') || e.name.startsWith('Sp_')) {
+      await scanRunContainer(path.join(dir, e.name));
+    } else if (ITERATION_DIR_RE.test(e.name)) {
+      // Beat slot folder inside St_12/<iter>/<beatIndex>/Sp_12_DraftBeat/<run>/
+      const beatDraftDir = path.join(dir, e.name, 'Sp_12_DraftBeat');
+      await scanRunContainer(beatDraftDir);
+    }
+  }
+  return count;
+}
+
+async function readStageDirectFiles(dir: string): Promise<{
+  files: StageFileEntry[];
+  overrideFiles: string[];
+  toolRunFolders: Array<{ name: string; runs: number }>;
+  stepRunFolders: Array<{ name: string; runs: number }>;
+}> {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files: StageFileEntry[] = [];
+  const overrideFiles: string[] = [];
+  const toolRunFolders: Array<{ name: string; runs: number }> = [];
+  const stepRunFolders: Array<{ name: string; runs: number }> = [];
+
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+
+    if (entry.isFile()) {
+      const fullPath = path.join(dir, entry.name);
+      const stat = await fs.stat(fullPath);
+      const ext = path.extname(entry.name).toLowerCase();
+      const kind =
+        ext === '.md' || ext === '.markdown'
+          ? 'markdown'
+          : ext === '.yaml' || ext === '.yml'
+            ? 'yaml'
+            : 'other';
+      const prefixType = classifyPrefix(entry.name);
+      if (prefixType === 'Ov_') {
+        overrideFiles.push(entry.name);
+      }
+      files.push({
+        name: entry.name,
+        relativePath: entry.name,
+        kind,
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+        prefixType,
+      });
+    } else if (entry.isDirectory()) {
+      if (entry.name.startsWith('To_')) {
+        const subEntries = await fs.readdir(path.join(dir, entry.name), { withFileTypes: true });
+        const runCount = subEntries.filter(
+          (s) => s.isDirectory() && ITERATION_DIR_RE.test(s.name)
+        ).length;
+        toolRunFolders.push({ name: entry.name, runs: runCount });
+      } else if (entry.name.startsWith('Sp_')) {
+        const subEntries = await fs.readdir(path.join(dir, entry.name), { withFileTypes: true });
+        const runCount = subEntries.filter(
+          (s) => s.isDirectory() && ITERATION_DIR_RE.test(s.name)
+        ).length;
+        stepRunFolders.push({ name: entry.name, runs: runCount });
+      }
+      // Explicitly ignore St_* child stage directories here so File Editor never lists child stage files!
+    }
+  }
+
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  toolRunFolders.sort((a, b) => a.name.localeCompare(b.name));
+  stepRunFolders.sort((a, b) => a.name.localeCompare(b.name));
+
+  return { files, overrideFiles, toolRunFolders, stepRunFolders };
+}
+
+export async function buildStageTree(
+  projectsDir: string,
+  projectName: string,
+  registry: RegistryConfig
+): Promise<StageNode> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDefMap = new Map(registry.stages.map((s) => [s.id, s]));
+  const familyMap = new Map((registry.families ?? []).map((f) => [f.id, f]));
+
+  async function scanNode(
+    dir: string,
+    stagePath: string,
+    stageId: string,
+    iteration?: string
+  ): Promise<StageNode> {
+    const direct = await readStageDirectFiles(dir);
+    const upwardWarningCount = await countActiveUpwardWarningsInDir(dir);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    const children: StageNode[] = [];
+
+    const stageEntries = entries
+      .filter((e) => e.isDirectory() && e.name.startsWith('St_'))
+      .sort((a, b) => {
+        const numA = Number(a.name.replace('St_', ''));
+        const numB = Number(b.name.replace('St_', ''));
+        if (!Number.isNaN(numA) && !Number.isNaN(numB)) return numA - numB;
+        return a.name.localeCompare(b.name);
+      });
+
+    for (const entry of stageEntries) {
+      const childStageId = entry.name;
+      const childDef = stageDefMap.get(childStageId);
+      if (childDef?.hidden) continue;
+
+      const stageContainerDir = path.join(dir, childStageId);
+      const iterEntries = await fs.readdir(stageContainerDir, { withFileTypes: true });
+      const numericIters = iterEntries
+        .filter((e) => e.isDirectory() && ITERATION_DIR_RE.test(e.name))
+        .sort((a, b) => Number(a.name) - Number(b.name));
+
+      for (const iterEntry of numericIters) {
+        const childPath = stagePath
+          ? `${stagePath}/${childStageId}/${iterEntry.name}`
+          : `${childStageId}/${iterEntry.name}`;
+        const childNode = await scanNode(
+          path.join(stageContainerDir, iterEntry.name),
+          childPath,
+          childStageId,
+          iterEntry.name
+        );
+        children.push(childNode);
+      }
+    }
+
+    const def = stageDefMap.get(stageId);
+    const family = def?.family ? familyMap.get(def.family) : undefined;
+    const label =
+      stagePath === ''
+        ? validName
+        : `${def?.label ?? stageId} #${iteration ?? '0'}`;
+
+    return {
+      id: stagePath || 'root',
+      stageId,
+      family: def?.family,
+      familyLabel: family?.label,
+      iteration,
+      stagePath,
+      label,
+      files: direct.files,
+      overrideFiles: direct.overrideFiles,
+      toolRunFolders: direct.toolRunFolders,
+      stepRunFolders: direct.stepRunFolders,
+      children,
+      hidden: def?.hidden,
+      disabled: def?.disabled,
+      upwardWarningCount,
+    };
+  }
+
+  return scanNode(projectDir, '', 'Root');
+}
+
+export async function listStageFiles(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string
+): Promise<StageFileEntry[]> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const direct = await readStageDirectFiles(stageDir);
+  return direct.files;
+}
+
+export async function readStageFile(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawFileName: string
+): Promise<{ fileName: string; content: string }> {
+  const validName = validateProjectName(projectName);
+  const fileName = validateFileName(rawFileName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const filePath = assertPathInside(stageDir, path.join(stageDir, fileName));
+  const content = await fs.readFile(filePath, 'utf8');
+  return { fileName, content };
+}
+
+export async function writeStageFile(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawFileName: string,
+  content: string
+): Promise<{ fileName: string; relativeToProject: string }> {
+  const validName = validateProjectName(projectName);
+  const fileName = validateFileName(rawFileName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  await fs.mkdir(stageDir, { recursive: true });
+  const filePath = assertPathInside(stageDir, path.join(stageDir, fileName));
+  await fs.writeFile(filePath, content, 'utf8');
+  return {
+    fileName,
+    relativeToProject: path.relative(projectDir, filePath),
+  };
+}
+
+export async function createChildStage(
+  projectsDir: string,
+  projectName: string,
+  parentStagePath: string,
+  rawStageId: string
+): Promise<{ stageId: string; iteration: string; stagePath: string; relativeToProject: string }> {
+  const validName = validateProjectName(projectName);
+  const stageId = normalizeStageId(rawStageId);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const parentDir = resolveStageDirectory(projectDir, parentStagePath);
+  const stageTypeDir = assertPathInside(parentDir, path.join(parentDir, stageId));
+  await fs.mkdir(stageTypeDir, { recursive: true });
+
+  const existing = await fs.readdir(stageTypeDir, { withFileTypes: true });
+  const usedNums = existing
+    .filter((e) => e.isDirectory() && ITERATION_DIR_RE.test(e.name))
+    .map((e) => Number(e.name));
+  const nextIter = usedNums.length > 0 ? Math.max(...usedNums) + 1 : 0;
+  const iterStr = String(nextIter);
+
+  const iterDir = assertPathInside(stageTypeDir, path.join(stageTypeDir, iterStr));
+  await fs.mkdir(iterDir, { recursive: true });
+  await fs.writeFile(
+    path.join(iterDir, 'notes.md'),
+    `# ${stageId} — Iteration ${iterStr}\n\nNotes and context for this stage iteration.\n`,
+    'utf8'
+  );
+
+  // Seed a starter story_beats.yaml when creating St_11
+  if (stageId === 'St_11') {
+    await fs.writeFile(
+      path.join(iterDir, 'story_beats.yaml'),
+      YAML.stringify({ beats: DEFAULT_STORY_BEATS }),
+      'utf8'
+    );
+  }
+
+  const stagePath = parentStagePath
+    ? `${parentStagePath}/${stageId}/${iterStr}`
+    : `${stageId}/${iterStr}`;
+
+  return {
+    stageId,
+    iteration: iterStr,
+    stagePath,
+    relativeToProject: path.relative(projectDir, iterDir),
+  };
+}
+
+export async function loadOverrideLayers(
+  projectsDir: string,
+  projectName: string,
+  targetStagePath: string
+): Promise<OverrideLayer[]> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const ancestors = buildAncestorStagePaths(targetStagePath);
+  const layers: OverrideLayer[] = [];
+
+  for (const anc of ancestors) {
+    const dir = resolveStageDirectory(projectDir, anc);
+    let entries: string[] = [];
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    const ovFiles = entries
+      .filter((name) => name.startsWith('Ov_') && (name.endsWith('.yaml') || name.endsWith('.yml')))
+      .sort();
+
+    const mergedValues: SettingValueMap = {};
+    let usedFileName = 'Ov_settings.yaml';
+    for (const ovName of ovFiles) {
+      usedFileName = ovName;
+      try {
+        const raw = await fs.readFile(path.join(dir, ovName), 'utf8');
+        const parsed = (YAML.parse(raw) ?? {}) as SettingValueMap;
+        Object.assign(mergedValues, parsed);
+      } catch {
+        // Ignore malformed YAML file rather than crashing settings view
+      }
+    }
+
+    if (Object.keys(mergedValues).length > 0) {
+      layers.push({
+        stagePath: anc,
+        label: anc === '' ? 'Project Root' : anc,
+        fileName: usedFileName,
+        values: mergedValues,
+      });
+    }
+  }
+
+  return layers;
+}
+
+export async function getStageEffectiveSettings(
+  projectsDir: string,
+  projectName: string,
+  targetStagePath: string,
+  globalDefaults: SettingValueMap,
+  registry: RegistryConfig = DEFAULT_REGISTRY
+): Promise<EffectiveSettings> {
+  const stageId = extractStageIdFromPath(targetStagePath);
+  const templateResult = resolveStageTemplateChain(registry, stageId);
+  const layers = await loadOverrideLayers(projectsDir, projectName, targetStagePath);
+  return resolveEffectiveSettings(
+    globalDefaults,
+    targetStagePath,
+    layers,
+    templateResult.inheritanceChain
+  );
+}
+
+export async function saveStageOverride(
+  projectsDir: string,
+  projectName: string,
+  targetScopePath: string,
+  updates: SettingValueMap
+): Promise<{ relativeToProject: string; values: SettingValueMap }> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const scopeDir = resolveStageDirectory(projectDir, targetScopePath);
+  await fs.mkdir(scopeDir, { recursive: true });
+  const ovPath = assertPathInside(scopeDir, path.join(scopeDir, 'Ov_settings.yaml'));
+
+  let existing: SettingValueMap = {};
+  try {
+    const raw = await fs.readFile(ovPath, 'utf8');
+    existing = (YAML.parse(raw) ?? {}) as SettingValueMap;
+  } catch {
+    existing = {};
+  }
+
+  for (const [k, v] of Object.entries(updates)) {
+    if (v === null || v === undefined || v === '') {
+      delete existing[k];
+    } else {
+      existing[k] = v;
+    }
+  }
+
+  if (Object.keys(existing).length === 0) {
+    await fs.rm(ovPath, { force: true });
+  } else {
+    await fs.writeFile(ovPath, YAML.stringify(existing), 'utf8');
+  }
+
+  return {
+    relativeToProject: path.relative(projectDir, ovPath),
+    values: existing,
+  };
+}
+
+export async function listToolRuns(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawToolId: string,
+  prefix: 'To_' | 'Sp_' = 'To_'
+): Promise<SavedRunRecord[]> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const folderName = validateToolOrStepFolderName(rawToolId, prefix);
+  const toolDir = assertPathInside(stageDir, path.join(stageDir, folderName));
+
+  let iterEntries: Array<{ name: string; isDirectory: () => boolean }> = [];
+  try {
+    iterEntries = await fs.readdir(toolDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const runs: SavedRunRecord[] = [];
+  const runDirs = iterEntries
+    .filter((e) => e.isDirectory() && ITERATION_DIR_RE.test(e.name))
+    .sort((a, b) => Number(b.name) - Number(a.name));
+
+  for (const runDir of runDirs) {
+    const runPath = path.join(toolDir, runDir.name);
+    try {
+      const metaRaw = await fs.readFile(path.join(runPath, 'meta.yaml'), 'utf8');
+      const output = await fs.readFile(path.join(runPath, 'output.md'), 'utf8').catch(() => '');
+      const meta = (YAML.parse(metaRaw) ?? {}) as Partial<SavedRunRecord>;
+      runs.push({
+        runIndex: Number(runDir.name),
+        folderName: `${folderName}/${runDir.name}`,
+        toolId: rawToolId,
+        prefix,
+        status: meta.status ?? 'pending',
+        createdAt: meta.createdAt ?? new Date().toISOString(),
+        updatedAt: meta.updatedAt ?? meta.createdAt ?? new Date().toISOString(),
+        backend: meta.backend ?? 'lorem_ipsum',
+        model: meta.model ?? '',
+        prompt: meta.prompt ?? '',
+        output,
+        hasWarning: Boolean(meta.hasWarning),
+        warningReason: meta.warningReason,
+        upwardWarning: meta.upwardWarning,
+        stale: Boolean(meta.stale),
+        staleReason: meta.staleReason,
+        contextFiles: Array.isArray(meta.contextFiles) ? meta.contextFiles : [],
+        messages: Array.isArray(meta.messages) ? meta.messages : [],
+        tokenUsage: meta.tokenUsage ?? {
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+          maxContextTokens: 4096,
+        },
+      });
+    } catch {
+      // Skip incomplete folder
+    }
+  }
+
+  return runs;
+}
+
+export async function saveToolRun(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawToolId: string,
+  prefix: 'To_' | 'Sp_',
+  record: Omit<SavedRunRecord, 'runIndex' | 'folderName'>,
+  existingRunIndex?: number
+): Promise<{ run: SavedRunRecord; relativeToProject: string }> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const folderName = validateToolOrStepFolderName(rawToolId, prefix);
+  const toolDir = assertPathInside(stageDir, path.join(stageDir, folderName));
+  await fs.mkdir(toolDir, { recursive: true });
+
+  let runIndex = existingRunIndex;
+  if (runIndex === undefined || runIndex === null || Number.isNaN(runIndex)) {
+    const entries = await fs.readdir(toolDir, { withFileTypes: true });
+    const existingNums = entries
+      .filter((e) => e.isDirectory() && ITERATION_DIR_RE.test(e.name))
+      .map((e) => Number(e.name));
+    runIndex = existingNums.length > 0 ? Math.max(...existingNums) + 1 : 0;
+  }
+
+  const runDir = assertPathInside(toolDir, path.join(toolDir, String(runIndex)));
+  await fs.mkdir(runDir, { recursive: true });
+
+  const fullRecord: SavedRunRecord = {
+    ...record,
+    runIndex,
+    folderName: `${folderName}/${runIndex}`,
+  };
+
+  const { output: _ignored, ...metaWithoutOutput } = fullRecord;
+  await fs.writeFile(path.join(runDir, 'output.md'), record.output, 'utf8');
+  await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(metaWithoutOutput), 'utf8');
+
+  return {
+    run: fullRecord,
+    relativeToProject: path.relative(projectDir, runDir),
+  };
+}
+
+export async function updateToolRunStatus(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawToolId: string,
+  prefix: 'To_' | 'Sp_',
+  runIndex: number,
+  status: RunStatus,
+  editedOutput?: string,
+  upwardWarning?: UpwardWarning
+): Promise<{ run: SavedRunRecord; relativeToProject: string }> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const folderName = validateToolOrStepFolderName(rawToolId, prefix);
+  const runDir = assertPathInside(stageDir, path.join(stageDir, folderName, String(runIndex)));
+
+  const metaRaw = await fs.readFile(path.join(runDir, 'meta.yaml'), 'utf8');
+  const currentOutput = await fs.readFile(path.join(runDir, 'output.md'), 'utf8');
+  const meta = (YAML.parse(metaRaw) ?? {}) as SavedRunRecord;
+
+  const finalOutput = editedOutput !== undefined ? editedOutput : currentOutput;
+  const updatedMeta: Omit<SavedRunRecord, 'output'> = {
+    ...meta,
+    runIndex,
+    folderName: `${folderName}/${runIndex}`,
+    status,
+    upwardWarning: upwardWarning ?? meta.upwardWarning,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (editedOutput !== undefined) {
+    await fs.writeFile(path.join(runDir, 'output.md'), finalOutput, 'utf8');
+  }
+  await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(updatedMeta), 'utf8');
+
+  return {
+    run: { ...updatedMeta, output: finalOutput },
+    relativeToProject: path.relative(projectDir, runDir),
+  };
+}
+
+export async function dismissRunUpwardWarning(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawToolId: string,
+  prefix: 'To_' | 'Sp_',
+  runIndex: number
+): Promise<{ run: SavedRunRecord; relativeToProject: string }> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, stagePath);
+  const folderName = validateToolOrStepFolderName(rawToolId, prefix);
+  const runDir = assertPathInside(stageDir, path.join(stageDir, folderName, String(runIndex)));
+  const metaPath = path.join(runDir, 'meta.yaml');
+  const meta = (YAML.parse(await fs.readFile(metaPath, 'utf8')) ?? {}) as SavedRunRecord;
+  const output = await fs.readFile(path.join(runDir, 'output.md'), 'utf8').catch(() => '');
+
+  const updatedWarning: UpwardWarning | undefined = meta.upwardWarning
+    ? { ...meta.upwardWarning, dismissed: true, dismissedAt: new Date().toISOString() }
+    : undefined;
+
+  const updatedMeta: Omit<SavedRunRecord, 'output'> = {
+    ...meta,
+    runIndex,
+    folderName: `${folderName}/${runIndex}`,
+    upwardWarning: updatedWarning,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(metaPath, YAML.stringify(updatedMeta), 'utf8');
+  return {
+    run: { ...updatedMeta, output },
+    relativeToProject: path.relative(projectDir, runDir),
+  };
+}

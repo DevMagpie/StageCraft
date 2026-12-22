@@ -1,0 +1,29 @@
+runIndex: 0
+folderName: 0/Sp_12_DraftBeat/0
+toolId: Sp_12_DraftBeat
+prefix: Sp_
+status: accepted
+createdAt: 2026-12-20T21:32:28.605Z
+updatedAt: 2026-12-20T21:32:35.042Z
+backend: lorem_ipsum
+model: lorem-editorial-v1
+prompt: Introduce foghorn signal [warn]
+hasWarning: true
+warningReason: Additional setting clarity or character motivation was requested
+  before finalizing this draft.
+upwardWarning:
+  targetStagePath: St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_11/0
+  targetLabel: St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_11/0
+  summary: Additional setting clarity or character motivation was requested before
+    finalizing this draft.
+  dismissed: true
+  dismissedAt: 2026-12-20T21:32:34.674Z
+stale: false
+contextFiles:
+  - beat_0_spec.md
+messages: []
+tokenUsage:
+  promptTokens: 109
+  completionTokens: 78
+  totalTokens: 187
+  maxContextTokens: 4096

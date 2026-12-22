@@ -1,0 +1,23 @@
+runIndex: 0
+folderName: 1/Sp_12_DraftBeat/0
+toolId: Sp_12_DraftBeat
+prefix: Sp_
+status: rejected
+createdAt: 2026-12-20T21:32:29.144Z
+updatedAt: 2026-12-20T21:32:29.546Z
+backend: lorem_ipsum
+model: lorem-editorial-v1
+prompt: 'Draft prose for Beat 1 ("The Anomalous Hydrophone Reading"): Maren
+  checks the overnight drum chart and spots a repeating rhythmic pulse beneath
+  the harbor floor.'
+hasWarning: false
+stale: false
+contextFiles:
+  - beat_1_spec.md
+  - prev_beat_0.md
+messages: []
+tokenUsage:
+  promptTokens: 221
+  completionTokens: 162
+  totalTokens: 383
+  maxContextTokens: 4096

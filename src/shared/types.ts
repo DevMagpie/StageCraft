@@ -1,0 +1,283 @@
+export type ToolKind =
+  | 'projects'
+  | 'file-editor'
+  | 'single-shot-ai'
+  | 'interactive-notes-ai'
+  | 'child-stage-creator'
+  | 'beat-prose';
+
+export type StageFamilyId =
+  | 'StageGeneral'
+  | 'StageFoundation'
+  | 'StageOutline'
+  | 'StagePlotPoints'
+  | 'StageWorldBuilding'
+  | 'StageBeats'
+  | 'StageProse'
+  | 'StageDiagnostic';
+
+export interface ToolDefinition {
+  id: string;
+  label: string;
+  description: string;
+  kind: ToolKind;
+  outputPrefix?: 'To_' | 'Sp_';
+  hidden?: boolean;
+  disabled?: boolean;
+  recommendedNext?: string[];
+}
+
+export interface StepDefinition {
+  id: string;
+  label: string;
+  description: string;
+  mode: 'sync' | 'async';
+  toolKind: ToolKind;
+  hidden?: boolean;
+  disabled?: boolean;
+  recommendedNext?: string[];
+}
+
+export interface StageFamilyDefinition {
+  id: StageFamilyId;
+  label: string;
+  description: string;
+  defaultSettings: SettingValueMap;
+}
+
+export interface StageDefinition {
+  id: string; // e.g. 'St_Gen', 'St_0'..'St_12', 'St_Diag'
+  label: string;
+  description: string;
+  family?: StageFamilyId;
+  extends?: string; // Like-With-Like parent stage ID (e.g. 'St_4' extends 'St_1', 'St_6' extends 'St_3')
+  recommendedChildren?: string[]; // Physical data child Stage IDs suggested inside this stage
+  defaultSettings?: SettingValueMap;
+  hidden?: boolean;
+  disabled?: boolean;
+  inheritGeneralTools?: boolean;
+  tools: ToolDefinition[];
+  steps: StepDefinition[];
+}
+
+export interface RegistryConfig {
+  version: number;
+  families?: StageFamilyDefinition[];
+  stages: StageDefinition[];
+}
+
+export interface SettingValueMap {
+  backend?: string;
+  model?: string;
+  temperature?: number;
+  num_ctx?: number;
+  max_tokens?: number;
+  system_prompt?: string;
+  [key: string]: string | number | boolean | undefined;
+}
+
+export interface SettingProvenance {
+  value: string | number | boolean;
+  sourceLabel: string; // e.g. 'Global Default (backends.yaml)', 'Template: StageWorldBuilding → St_3 → St_6', 'St_4/0 (Ov_settings.yaml)'
+  sourcePath: string; // relative stage path, '' for root, '__global__' for backends.yaml, '__template__:...' for family/stage template
+  sourceLayer: 'system' | 'global' | 'template' | 'override';
+  isOverride: boolean;
+}
+
+export interface EffectiveSettings {
+  values: {
+    backend: string;
+    model: string;
+    temperature: number;
+    num_ctx: number;
+    max_tokens: number;
+    system_prompt: string;
+    [key: string]: string | number | boolean;
+  };
+  provenance: Record<string, SettingProvenance>;
+  ancestorScopes: Array<{
+    stagePath: string;
+    label: string;
+    hasOverride: boolean;
+  }>;
+}
+
+export interface StageFileEntry {
+  name: string;
+  relativePath: string;
+  kind: 'markdown' | 'yaml' | 'other';
+  sizeBytes: number;
+  modifiedAt: string;
+  prefixType: 'Ov_' | 'To_' | 'Sp_' | 'plain';
+}
+
+export interface StageNode {
+  id: string; // e.g. 'root' or 'St_0/0/St_1/0'
+  stageId: string; // e.g. 'Root' or 'St_0'
+  family?: StageFamilyId;
+  familyLabel?: string;
+  iteration?: string; // e.g. '0', '1'
+  stagePath: string; // '' for project root, or 'St_0/0/St_1/0'
+  label: string;
+  files: StageFileEntry[];
+  overrideFiles: string[];
+  toolRunFolders: Array<{ name: string; runs: number }>;
+  stepRunFolders: Array<{ name: string; runs: number }>;
+  children: StageNode[];
+  hidden?: boolean;
+  disabled?: boolean;
+  upwardWarningCount?: number;
+}
+
+export interface ProjectSummary {
+  name: string;
+  createdAt: string;
+  stageCount: number;
+  hasGit: boolean;
+  uncommittedCount: number;
+}
+
+export interface ProjectWorkspaceState {
+  project: ProjectSummary;
+  tree: StageNode;
+  registry: RegistryConfig;
+  backends: BackendStatusSummary;
+}
+
+export interface BackendModelInfo {
+  name: string;
+  size?: number;
+  modifiedAt?: string;
+  details?: string;
+}
+
+export interface BackendStatusSummary {
+  activeBackendId: string;
+  backends: Array<{
+    id: string;
+    label: string;
+    type: 'ollama' | 'lorem_ipsum';
+    configured: boolean;
+    enabled: boolean;
+    reachable: boolean;
+    endpoint?: string;
+    defaultModel: string;
+    availableModels: BackendModelInfo[];
+    error?: string;
+  }>;
+}
+
+export interface ContextBreakdown {
+  maxContextTokens: number;
+  systemAndOverridesTokens: number;
+  stageFilesTokens: number;
+  promptAndHistoryTokens: number;
+  usedTokens: number;
+  freeTokens: number;
+  usagePercent: number;
+  fileBreakdown: Array<{
+    name: string;
+    tokens: number;
+  }>;
+}
+
+export type RunStatus = 'pending' | 'accepted' | 'rejected';
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: string;
+  isWarning?: boolean;
+}
+
+export interface UpwardWarning {
+  targetStagePath: string;
+  targetLabel: string;
+  summary: string;
+  dismissed: boolean;
+  dismissedAt?: string;
+}
+
+export interface SavedRunRecord {
+  runIndex: number;
+  folderName: string; // e.g. 'To_SingleShot/0' or 'Sp_12_DraftBeat/0'
+  toolId: string;
+  prefix: 'To_' | 'Sp_';
+  status: RunStatus;
+  createdAt: string;
+  updatedAt: string;
+  backend: string;
+  model: string;
+  prompt: string;
+  output: string;
+  hasWarning: boolean;
+  warningReason?: string;
+  upwardWarning?: UpwardWarning;
+  stale?: boolean;
+  staleReason?: string;
+  contextFiles: string[];
+  messages: ChatMessage[];
+  tokenUsage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    maxContextTokens: number;
+  };
+}
+
+export interface BeatDefinition {
+  index: number;
+  title: string;
+  intent: string;
+  activeCharacters?: string[];
+  cues?: string[];
+  targetWords?: number;
+}
+
+export type DownstreamChangeMode =
+  | 'reset_later'
+  | 'mark_stale'
+  | 'resummarize_only'
+  | 'ignore';
+
+export interface BeatSlotState {
+  beat: BeatDefinition;
+  status: 'empty' | 'pending' | 'accepted' | 'manual' | 'rejected';
+  activeRun: SavedRunRecord | null;
+  runs: SavedRunRecord[];
+  stale: boolean;
+  staleReason?: string;
+  upwardWarning?: UpwardWarning | null;
+}
+
+export interface BeatWorkspaceState {
+  stagePath: string;
+  beatsSourcePath: string;
+  beats: BeatSlotState[];
+  assembledProse: string;
+  deltaSummary: string;
+  missingOrStaleIndices: number[];
+  upwardWarnings: Array<{
+    beatIndex: number;
+    runIndex: number;
+    warning: UpwardWarning;
+  }>;
+}
+
+export interface GitCommitSuggestion {
+  recommendedMessage: string;
+  summary: string;
+  changedPaths: string[];
+}
+
+export interface WorkspaceTab {
+  id: string;
+  title: string;
+  kind: 'project-graph' | ToolKind;
+  pinned: boolean;
+  stagePath: string; // '' for project root, or e.g. 'St_Chapter/0'
+  toolId?: string;
+  toolLabel?: string;
+  initialFile?: string;
+  initialRunIndex?: number;
+}

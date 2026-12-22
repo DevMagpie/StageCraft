@@ -1,0 +1,24 @@
+runIndex: 0
+folderName: 2/Sp_12_DraftBeat/0
+toolId: Sp_12_DraftBeat
+prefix: Sp_
+status: accepted
+createdAt: 2026-12-20T21:32:30.104Z
+updatedAt: 2026-12-20T21:32:38.714Z
+backend: lorem_ipsum
+model: lorem-editorial-v1
+prompt: 'Draft prose for Beat 2 ("Captain Vane’s Warning"): Capt. Tomas Vane
+  arrives off-schedule and reacts uneasily to the chart, hinting at a submerged
+  wreck.'
+hasWarning: false
+stale: true
+staleReason: Beat 0 was changed or regenerated; review continuity.
+contextFiles:
+  - beat_2_spec.md
+  - prev_beat_1.md
+messages: []
+tokenUsage:
+  promptTokens: 289
+  completionTokens: 162
+  totalTokens: 451
+  maxContextTokens: 4096
