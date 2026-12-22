@@ -302,3 +302,82 @@ test('St_12 beat-by-beat supports all 4 downstream modes, warning dismissal, and
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('server.yaml bootstraps defaults, applies env overrides, validates port, and enforces expected_domain + CORS', async () => {
+  const {
+    ensureServerConfigYaml,
+    isHostAllowed,
+    isOriginAllowed,
+    normalizeExpectedDomain,
+  } = await import('./serverConfig');
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-servercfg-'));
+  try {
+    // Default bootstrap ignores unrelated container PORT env var and keeps port 3000
+    const initial = await ensureServerConfigYaml(tmpDir, {
+      env: { PORT: '8080' } as unknown as NodeJS.ProcessEnv,
+    });
+    assert.equal(initial.config.port, 3000);
+    assert.equal(initial.config.host, '0.0.0.0');
+    assert.equal(initial.config.expected_domain, '');
+
+    // YAML changes take effect on reload
+    await fs.writeFile(
+      initial.configPath,
+      [
+        'host: "127.0.0.1"',
+        'port: 4123',
+        'expected_domain: "https://Writing.Example.com/"',
+        'allow_loopback: true',
+        'allowed_origins:',
+        '  - "https://companion.example.com"',
+        'trust_proxy: false',
+        'max_request_body_mb: 12',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const reloaded = await ensureServerConfigYaml(tmpDir, {
+      env: {} as NodeJS.ProcessEnv,
+    });
+    assert.equal(reloaded.config.host, '127.0.0.1');
+    assert.equal(reloaded.config.port, 4123);
+    assert.equal(reloaded.config.expected_domain, 'writing.example.com');
+    assert.equal(reloaded.config.trust_proxy, false);
+    assert.equal(reloaded.config.max_request_body_mb, 12);
+
+    // Explicit STAGECRAFT_* env vars override server.yaml
+    const envOverridden = await ensureServerConfigYaml(tmpDir, {
+      env: {
+        STAGECRAFT_PORT: '4500',
+        STAGECRAFT_EXPECTED_DOMAIN: 'studio.local:4500',
+      } as unknown as NodeJS.ProcessEnv,
+    });
+    assert.equal(envOverridden.config.port, 4500);
+    assert.equal(envOverridden.config.expected_domain, 'studio.local:4500');
+
+    // Invalid port throws explicit error
+    await assert.rejects(
+      () =>
+        ensureServerConfigYaml(tmpDir, {
+          env: { STAGECRAFT_PORT: '70000' } as unknown as NodeJS.ProcessEnv,
+        }),
+      /Invalid server port/
+    );
+
+    // Host header & CORS checks
+    assert.equal(normalizeExpectedDomain('https://App.Domain.Test:8443/'), 'app.domain.test:8443');
+    assert.equal(isHostAllowed('writing.example.com', reloaded.config).allowed, true);
+    assert.equal(isHostAllowed('localhost:4123', reloaded.config).allowed, true);
+    assert.equal(isHostAllowed('evil.attacker.test', reloaded.config).allowed, false);
+    assert.equal(isHostAllowed('studio.local:9999', envOverridden.config).allowed, false);
+    assert.equal(isHostAllowed('studio.local:4500', envOverridden.config).allowed, true);
+
+    assert.equal(isOriginAllowed('https://writing.example.com', reloaded.config), true);
+    assert.equal(isOriginAllowed('https://companion.example.com', reloaded.config), true);
+    assert.equal(isOriginAllowed('https://evil.attacker.test', reloaded.config), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

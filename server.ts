@@ -39,9 +39,14 @@ import {
   writeStageFile,
 } from './server/projectStore.ts';
 import { ensureBackendsYaml, ensureRegistryYaml } from './server/registry.ts';
+import {
+  createDomainAndCorsMiddleware,
+  ensureServerConfigYaml,
+  parseHostHeader,
+  resolveProjectsDir,
+} from './server/serverConfig.ts';
 
-const PORT = 3000;
-const PROJECTS_DIR = path.resolve(process.cwd(), 'projects');
+const PROJECTS_DIR = resolveProjectsDir();
 
 function getErrorStatus(err: unknown): number {
   const msg = err instanceof Error ? err.message : String(err);
@@ -61,12 +66,16 @@ function sendError(res: express.Response, err: unknown) {
 }
 
 async function createApp() {
+  const { config: serverConfig, configPath: serverConfigPath } =
+    await ensureServerConfigYaml(PROJECTS_DIR);
   await ensureBackendsYaml(PROJECTS_DIR);
   await ensureRegistryYaml(PROJECTS_DIR);
   await ensureStarterProject(PROJECTS_DIR);
 
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.set('trust proxy', serverConfig.trust_proxy);
+  app.use(createDomainAndCorsMiddleware(serverConfig));
+  app.use(express.json({ limit: `${serverConfig.max_request_body_mb}mb` }));
 
   app.get('/api/backends', async (_req, res) => {
     try {
@@ -870,8 +879,15 @@ async function createApp() {
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const parsedExpected = parseHostHeader(serverConfig.expected_domain);
+    const viteAllowedHosts: string[] | true = parsedExpected
+      ? [
+          parsedExpected.hostname,
+          ...(serverConfig.allow_loopback ? ['localhost', '127.0.0.1'] : []),
+        ]
+      : true;
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: viteAllowedHosts },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -883,8 +899,14 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Stagecraft server listening on http://0.0.0.0:${PORT}`);
+  app.listen(serverConfig.port, serverConfig.host, () => {
+    const domainNote = serverConfig.expected_domain
+      ? ` · expected_domain=${serverConfig.expected_domain}`
+      : '';
+    const publicNote = serverConfig.public_url ? ` · public_url=${serverConfig.public_url}` : '';
+    console.log(
+      `Stagecraft server listening on http://${serverConfig.host}:${serverConfig.port} (config: ${serverConfigPath}${domainNote}${publicNote})`
+    );
   });
 }
 
