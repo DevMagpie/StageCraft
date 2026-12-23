@@ -7,6 +7,7 @@ import type {
   EffectiveSettings,
   GenerationStreamEvent,
   GitCommitSuggestion,
+  ProjectAuthorshipManifest,
   ProjectSummary,
   ProjectWorkspaceState,
   RunStatus,
@@ -112,6 +113,32 @@ export const api = {
     requestJson<ProjectWorkspaceState>(
       `/api/projects/${encodeURIComponent(projectName)}/workspace`
     ),
+
+  getAuthorship: (projectName: string) =>
+    requestJson<{ manifest: ProjectAuthorshipManifest }>(
+      `/api/projects/${encodeURIComponent(projectName)}/authorship`
+    ),
+
+  rescanAuthorship: (projectName: string) =>
+    requestJson<{
+      manifest: ProjectAuthorshipManifest;
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/authorship/rescan`, {
+      method: 'POST',
+    }),
+
+  overrideFileAuthorship: (
+    projectName: string,
+    relativePath: string,
+    origin: 'human' | 'ai'
+  ) =>
+    requestJson<{
+      manifest: ProjectAuthorshipManifest;
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/authorship/file`, {
+      method: 'PATCH',
+      body: JSON.stringify({ relativePath, origin }),
+    }),
 
   getBackends: () => requestJson<BackendStatusSummary>('/api/backends'),
 

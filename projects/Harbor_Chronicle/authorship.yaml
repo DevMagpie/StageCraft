@@ -1,0 +1,84 @@
+# Stagecraft Project Authorship Sidecar
+# Tracks estimated human/hand-written vs. AI-written word attribution per file and project-wide.
+# Rejected AI drafts and derived scene assemblies (scene_assembled.md) are listed for audit
+# without inflating or double-counting project totals.
+version: 1
+updatedAt: 2026-12-23T17:48:35.827Z
+summary:
+  humanWords: 20
+  aiWords: 231
+  totalWords: 251
+  humanPercent: 8
+  aiPercent: 92
+  trackedFiles: 4
+  humanOnlyFiles: 1
+  aiOnlyFiles: 3
+  mixedFiles: 0
+  excludedRejectedAiWords: 95
+files:
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/0/Sp_12_DraftBeat/0/output.md:
+    humanWords: 0
+    aiWords: 40
+    totalWords: 40
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: beat-prose
+    updatedAt: 2026-12-23T17:48:34.540Z
+    model: lorem-editorial-v1
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/1/Sp_12_DraftBeat/0/output.md:
+    humanWords: 0
+    aiWords: 95
+    totalWords: 95
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: beat-prose
+    updatedAt: 2026-12-23T17:48:35.811Z
+    model: lorem-editorial-v1
+    excludedFromTotals: true
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/1/Sp_12_DraftBeat/1/output.md:
+    humanWords: 0
+    aiWords: 95
+    totalWords: 95
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: beat-prose
+    updatedAt: 2026-12-23T17:48:35.822Z
+    model: lorem-editorial-v1
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/2/Sp_12_DraftBeat/0/output.md:
+    humanWords: 0
+    aiWords: 96
+    totalWords: 96
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: beat-prose
+    updatedAt: 2026-12-23T17:48:35.824Z
+    model: lorem-editorial-v1
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/scene_assembled.md:
+    humanWords: 0
+    aiWords: 231
+    totalWords: 231
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: assembled-scene
+    updatedAt: 2026-12-23T17:48:35.826Z
+    derived: true
+  St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/scene_delta.md:
+    humanWords: 20
+    aiWords: 0
+    totalWords: 20
+    humanPercent: 100
+    aiPercent: 0
+    origin: human
+    lastEditedBy: human
+    fileKind: stage-file
+    updatedAt: 2026-12-23T17:48:35.826Z

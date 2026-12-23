@@ -104,6 +104,51 @@ export interface EffectiveSettings {
   }>;
 }
 
+export type AuthorshipOrigin = 'human' | 'ai' | 'mixed';
+
+export type AuthorshipFileKind =
+  | 'stage-file'
+  | 'ai-run'
+  | 'beat-prose'
+  | 'assembled-scene';
+
+export interface FileAuthorshipRecord {
+  humanWords: number;
+  aiWords: number;
+  totalWords: number;
+  humanPercent: number;
+  aiPercent: number;
+  origin: AuthorshipOrigin;
+  lastEditedBy: 'human' | 'ai';
+  fileKind: AuthorshipFileKind;
+  updatedAt: string;
+  model?: string;
+  /** True when the run was rejected; kept for audit without inflating project AI totals. */
+  excludedFromTotals?: boolean;
+  /** True for derived assemblies like scene_assembled.md to avoid double-counting beats. */
+  derived?: boolean;
+}
+
+export interface ProjectAuthorshipSummary {
+  humanWords: number;
+  aiWords: number;
+  totalWords: number;
+  humanPercent: number;
+  aiPercent: number;
+  trackedFiles: number;
+  humanOnlyFiles: number;
+  aiOnlyFiles: number;
+  mixedFiles: number;
+  excludedRejectedAiWords: number;
+}
+
+export interface ProjectAuthorshipManifest {
+  version: number;
+  updatedAt: string;
+  summary: ProjectAuthorshipSummary;
+  files: Record<string, FileAuthorshipRecord>;
+}
+
 export interface StageFileEntry {
   name: string;
   relativePath: string;
@@ -111,6 +156,7 @@ export interface StageFileEntry {
   sizeBytes: number;
   modifiedAt: string;
   prefixType: 'Ov_' | 'To_' | 'Sp_' | 'plain';
+  authorship?: FileAuthorshipRecord;
 }
 
 export interface StageNode {
@@ -137,6 +183,7 @@ export interface ProjectSummary {
   stageCount: number;
   hasGit: boolean;
   uncommittedCount: number;
+  authorship?: ProjectAuthorshipSummary;
 }
 
 export interface ProjectWorkspaceState {
@@ -144,6 +191,7 @@ export interface ProjectWorkspaceState {
   tree: StageNode;
   registry: RegistryConfig;
   backends: BackendStatusSummary;
+  authorship: ProjectAuthorshipManifest;
 }
 
 export interface BackendModelInfo {

@@ -19,6 +19,12 @@ import {
   updateBeatRunMeta,
   writeBeatRun,
 } from './server/beatStore.ts';
+import {
+  AUTHORSHIP_SIDECAR_FILE,
+  getOrCreateAuthorshipManifest,
+  overrideFileAuthorshipOrigin,
+  syncProjectAuthorship,
+} from './server/authorship.ts';
 import { calculateContextBreakdown } from './server/contextBudget.ts';
 import { commitProjectChanges, getUncommittedCount, hasGitRepo } from './server/gitService.ts';
 import { assertPathInside, validateProjectName } from './server/pathSafety.ts';
@@ -176,11 +182,12 @@ async function createApp() {
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const backendRegistry = new BackendRegistry(backendsCfg);
 
-      const [tree, backends, hasGit, uncommittedCount] = await Promise.all([
+      const [tree, backends, hasGit, uncommittedCount, authorship] = await Promise.all([
         buildStageTree(PROJECTS_DIR, projectName, registryConfig),
         backendRegistry.getStatusSummary(),
         hasGitRepo(projectDir),
         getUncommittedCount(projectDir),
+        getOrCreateAuthorshipManifest(PROJECTS_DIR, projectName),
       ]);
 
       const countNodes = (n: typeof tree): number =>
@@ -193,10 +200,71 @@ async function createApp() {
           stageCount: countNodes(tree),
           hasGit,
           uncommittedCount,
+          authorship: authorship.summary,
         },
         tree,
         registry: registryConfig,
         backends,
+        authorship,
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.get('/api/projects/:name/authorship', async (req, res) => {
+    try {
+      const projectName = validateProjectName(req.params.name);
+      const manifest = await getOrCreateAuthorshipManifest(PROJECTS_DIR, projectName);
+      res.json({ manifest });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/authorship/rescan', async (req, res) => {
+    try {
+      const projectName = validateProjectName(req.params.name);
+      const manifest = await syncProjectAuthorship(PROJECTS_DIR, projectName, { forceWrite: true });
+      res.json({
+        manifest,
+        commitSuggestion: {
+          recommendedMessage: `Rescan authorship.yaml for ${projectName}`,
+          summary: `Synced ${manifest.summary.trackedFiles} tracked files (${manifest.summary.humanPercent}% human / ${manifest.summary.aiPercent}% AI)`,
+          changedPaths: [AUTHORSHIP_SIDECAR_FILE],
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.patch('/api/projects/:name/authorship/file', async (req, res) => {
+    try {
+      const projectName = validateProjectName(req.params.name);
+      const relativePath = String(req.body?.relativePath ?? '').trim();
+      const origin = req.body?.origin;
+      if (!relativePath) {
+        res.status(400).json({ error: 'relativePath is required.' });
+        return;
+      }
+      if (origin !== 'human' && origin !== 'ai') {
+        res.status(400).json({ error: 'origin must be "human" or "ai".' });
+        return;
+      }
+      const manifest = await overrideFileAuthorshipOrigin({
+        projectsDir: PROJECTS_DIR,
+        projectName,
+        relativeToProject: relativePath,
+        origin,
+      });
+      res.json({
+        manifest,
+        commitSuggestion: {
+          recommendedMessage: `Mark ${path.posix.basename(relativePath)} as ${origin}-written`,
+          summary: `Updated authorship attribution for ${relativePath} in authorship.yaml`,
+          changedPaths: [AUTHORSHIP_SIDECAR_FILE],
+        },
       });
     } catch (err) {
       sendError(res, err);
@@ -243,7 +311,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Update ${result.fileName} in ${scopeLabel}`,
           summary: `Saved edits to ${result.relativeToProject}`,
-          changedPaths: [result.relativeToProject],
+          changedPaths: [result.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -266,7 +334,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Create child stage ${created.stageId}/${created.iteration}`,
           summary: `Initialized stage folder ${created.relativeToProject}`,
-          changedPaths: [created.relativeToProject],
+          changedPaths: [created.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -550,7 +618,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Save AI run ${saved.run.folderName} in ${scopeLabel}`,
           summary: `Recorded AI output in ${saved.relativeToProject}`,
-          changedPaths: [saved.relativeToProject],
+          changedPaths: [saved.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -715,7 +783,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Save AI run ${saved.run.folderName} in ${scopeLabel}`,
           summary: `Recorded AI output in ${saved.relativeToProject}`,
-          changedPaths: [saved.relativeToProject],
+          changedPaths: [saved.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
       res.end();
@@ -765,7 +833,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `${verb} ${updated.run.folderName} in ${scopeLabel}`,
           summary: `${verb}ed output preserved at ${updated.relativeToProject}`,
-          changedPaths: [updated.relativeToProject],
+          changedPaths: [updated.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -917,7 +985,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Draft beat ${beatIndex} (${saved.run.folderName})`,
           summary: `Saved beat ${beatIndex} draft at ${saved.relativeToProject}`,
-          changedPaths: [saved.relativeToProject],
+          changedPaths: [saved.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -1050,7 +1118,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Draft beat ${beatIndex} (${saved.run.folderName})`,
           summary: `Saved beat ${beatIndex} draft at ${saved.relativeToProject}`,
-          changedPaths: [saved.relativeToProject],
+          changedPaths: [saved.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
       res.end();
@@ -1102,7 +1170,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: `Save manual prose for beat ${beatIndex}`,
           summary: `Author-written beat saved at ${saved.relativeToProject}`,
-          changedPaths: [saved.relativeToProject],
+          changedPaths: [saved.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -1166,7 +1234,7 @@ async function createApp() {
         commitSuggestion: {
           recommendedMessage: label,
           summary: `Updated ${updated.relativeToProject}`,
-          changedPaths: [updated.relativeToProject],
+          changedPaths: [updated.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -1200,7 +1268,7 @@ async function createApp() {
             ? {
                 recommendedMessage: `Handle beats after beat ${beatIndex} (${mode})`,
                 summary: result.summary,
-                changedPaths: result.changedPaths,
+                changedPaths: [...result.changedPaths, AUTHORSHIP_SIDECAR_FILE],
               }
             : null,
       });

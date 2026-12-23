@@ -521,3 +521,145 @@ test('OllamaBackend queries /api/ps GPU split, unloads via keep_alive=0, and str
     globalThis.fetch = originalFetch;
   }
 });
+
+test('authorship.yaml tracks word-level human vs AI splits, excludes rejected AI drafts, and derives scene_assembled.md without double counting', async () => {
+  const {
+    AUTHORSHIP_SIDECAR_FILE,
+    computeUpdatedFileAttribution,
+    countRetainedWords,
+    countWords,
+    overrideFileAuthorshipOrigin,
+    readAuthorshipManifest,
+    syncProjectAuthorship,
+  } = await import('./authorship');
+  const { writeStageFile } = await import('./projectStore');
+  const { assembleSceneProse, writeBeatRun } = await import('./beatStore');
+
+  // 1. Pure word-diff attribution math
+  assert.equal(countWords('  one two   three\nfour '), 4);
+  assert.equal(countRetainedWords('the foggy pier was quiet', 'the quiet harbor was foggy today'), 4);
+
+  const aiDraft = computeUpdatedFileAttribution({
+    previousText: '',
+    nextText: 'fog clung to the basalt pier at dawn',
+    editor: 'ai',
+    fileKind: 'ai-run',
+    replaceAll: true,
+    model: 'lorem-editorial-v1',
+  });
+  assert.equal(aiDraft.origin, 'ai');
+  assert.equal(aiDraft.aiWords, 8);
+  assert.equal(aiDraft.humanWords, 0);
+
+  const humanEdited = computeUpdatedFileAttribution({
+    previousRecord: aiDraft,
+    previousText: 'fog clung to the basalt pier at dawn',
+    nextText: 'fog clung to the pier while Maren counted each muffled bell',
+    editor: 'human',
+    fileKind: 'ai-run',
+  });
+  assert.equal(humanEdited.origin, 'mixed');
+  assert.equal(humanEdited.aiWords, 5); // fog, clung, to, the, pier
+  assert.equal(humanEdited.humanWords, 6); // while, Maren, counted, each, muffled, bell
+
+  // 2. End-to-end sidecar on disk
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-authorship-'));
+  try {
+    await createProject(tmpDir, 'AuthBook', false);
+    const initial = await readAuthorshipManifest(tmpDir, 'AuthBook');
+    assert.ok(initial, 'authorship.yaml must be created with project');
+    assert.equal(initial.summary.humanPercent, 100);
+    assert.equal(initial.summary.aiWords, 0);
+    assert.ok(!initial.files[AUTHORSHIP_SIDECAR_FILE]);
+
+    // Refuse direct overwrite of managed sidecar
+    await assert.rejects(
+      () => writeStageFile(tmpDir, 'AuthBook', '', AUTHORSHIP_SIDECAR_FILE, 'bad: true'),
+      /managed automatically/
+    );
+
+    // Save AI run (10 words) and reject it -> must be excluded from project totals
+    const now = new Date().toISOString();
+    const aiRun = await saveToolRun(tmpDir, 'AuthBook', '', 'single_shot_ai', 'To_', {
+      toolId: 'single_shot_ai',
+      prefix: 'To_',
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Draft something',
+      output: 'one two three four five six seven eight nine ten',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 5, completionTokens: 10, totalTokens: 15, maxContextTokens: 4096 },
+    });
+    let manifest = await readAuthorshipManifest(tmpDir, 'AuthBook');
+    assert.equal(manifest?.summary.aiWords, 10);
+
+    await updateToolRunStatus(tmpDir, 'AuthBook', '', 'single_shot_ai', 'To_', aiRun.run.runIndex, 'rejected');
+    manifest = await readAuthorshipManifest(tmpDir, 'AuthBook');
+    assert.equal(manifest?.summary.aiWords, 0);
+    assert.equal(manifest?.summary.excludedRejectedAiWords, 10);
+
+    // St_12 beats: 1 AI beat (6 words) + 1 manual human beat (4 words)
+    const st12Path = 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0';
+    await fs.mkdir(path.join(tmpDir, 'AuthBook', st12Path), { recursive: true });
+    await writeBeatRun(tmpDir, 'AuthBook', st12Path, 0, {
+      status: 'accepted',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Draft beat 0',
+      output: 'alpha beta gamma delta epsilon zeta',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 4, completionTokens: 6, totalTokens: 10, maxContextTokens: 4096 },
+    });
+    await writeBeatRun(tmpDir, 'AuthBook', st12Path, 1, {
+      status: 'accepted',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'manual',
+      model: 'human-author',
+      prompt: '[Author-written beat]',
+      output: 'hand written human prose',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 0, completionTokens: 4, totalTokens: 4, maxContextTokens: 4096 },
+    });
+
+    await assembleSceneProse(tmpDir, 'AuthBook', st12Path);
+    manifest = await readAuthorshipManifest(tmpDir, 'AuthBook');
+    const assembledKey = `${st12Path}/scene_assembled.md`;
+    assert.equal(manifest?.files[assembledKey]?.origin, 'mixed');
+    assert.equal(manifest?.files[assembledKey]?.humanWords, 4);
+    assert.equal(manifest?.files[assembledKey]?.aiWords, 6);
+    assert.equal(manifest?.files[assembledKey]?.derived, true);
+
+    // Project totals must NOT double-count scene_assembled.md!
+    const expectedAiFromBeat0Only = 6;
+    assert.equal(manifest?.summary.aiWords, expectedAiFromBeat0Only);
+
+    // Manual override on outline.md flips it to AI
+    manifest = await overrideFileAuthorshipOrigin({
+      projectsDir: tmpDir,
+      projectName: 'AuthBook',
+      relativeToProject: 'outline.md',
+      origin: 'ai',
+    });
+    assert.equal(manifest.files['outline.md'].origin, 'ai');
+    assert.equal(manifest.files['outline.md'].humanWords, 0);
+
+    // Rescan preserves manual override when file word count is unchanged
+    const rescanned = await syncProjectAuthorship(tmpDir, 'AuthBook', { forceWrite: true });
+    assert.equal(rescanned.files['outline.md'].origin, 'ai');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -12,21 +12,25 @@ import type {
   BackendStatusSummary,
   ContextBreakdown,
   EffectiveSettings,
+  ProjectAuthorshipManifest,
   SettingValueMap,
   WorkspaceTab,
 } from '../shared/types';
+import { AuthorshipMeter } from './AuthorshipMeter';
 import { ContextMeter } from './ContextMeter';
 
 interface RightSidebarProps {
   activeTab: WorkspaceTab | null;
   settings: EffectiveSettings | null;
   backends: BackendStatusSummary | null;
+  authorship?: ProjectAuthorshipManifest | null;
   contextBreakdown: ContextBreakdown | null;
   isSavingOverride: boolean;
   onSaveOverride: (scopePath: string, updates: SettingValueMap) => Promise<void>;
   onRefreshBackends?: () => Promise<void>;
   onUpdateKeepAlive?: (keepAlive: string, backendId?: string) => Promise<void>;
   onUnloadModel?: (backendId: string, model?: string) => Promise<void>;
+  onRescanAuthorship?: () => Promise<void>;
 }
 
 const KEEP_ALIVE_PRESETS = ['0', '5m', '15m', '30m', '1h', '-1'];
@@ -60,12 +64,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   activeTab,
   settings,
   backends,
+  authorship,
   contextBreakdown,
   isSavingOverride,
   onSaveOverride,
   onRefreshBackends,
   onUpdateKeepAlive,
   onUnloadModel,
+  onRescanAuthorship,
 }) => {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState<string>('');
@@ -76,6 +82,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   );
   const [savingKeepAlive, setSavingKeepAlive] = useState(false);
   const [refreshingBackends, setRefreshingBackends] = useState(false);
+  const [rescanningAuthorship, setRescanningAuthorship] = useState(false);
   const [unloadingTarget, setUnloadingTarget] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
@@ -206,6 +213,58 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Context window meter when AI tab is active */}
         {isAiTab && <ContextMeter breakdown={contextBreakdown} />}
+
+        {/* Project Human vs AI Authorship Sidecar */}
+        {authorship && (
+          <section
+            aria-label="Project authorship sidecar"
+            data-testid="sidebar-authorship"
+            className="space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Authorship
+              </h3>
+              {onRescanAuthorship && (
+                <button
+                  type="button"
+                  disabled={rescanningAuthorship}
+                  aria-label="Rescan authorship.yaml"
+                  onClick={async () => {
+                    setRescanningAuthorship(true);
+                    try {
+                      await onRescanAuthorship();
+                    } finally {
+                      setRescanningAuthorship(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${rescanningAuthorship ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Rescan
+                </button>
+              )}
+            </div>
+            <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-2">
+              <AuthorshipMeter summary={authorship.summary} testId="sidebar-authorship-meter" />
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="font-mono">authorship.yaml</span>
+                <span>
+                  {authorship.summary.humanOnlyFiles}H · {authorship.summary.mixedFiles}M ·{' '}
+                  {authorship.summary.aiOnlyFiles} AI files
+                </span>
+              </div>
+              {authorship.summary.excludedRejectedAiWords > 0 && (
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {authorship.summary.excludedRejectedAiWords.toLocaleString()} rejected AI words excluded from totals
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Active Backend, Loaded GPU/VRAM Memory & Keep-Alive Controls */}
         {backends && (

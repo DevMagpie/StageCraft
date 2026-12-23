@@ -281,6 +281,35 @@ export default function App() {
     [applyBackendsSummary]
   );
 
+  const handleRescanAuthorship = useCallback(async () => {
+    if (!activeProjectName) return;
+    const res = await api.rescanAuthorship(activeProjectName);
+    setWorkspace((prev) =>
+      prev ? { ...prev, authorship: res.manifest, project: { ...prev.project, authorship: res.manifest.summary } } : prev
+    );
+    setProjects((prev) =>
+      prev.map((p) => (p.name === activeProjectName ? { ...p, authorship: res.manifest.summary } : p))
+    );
+    setCommitError(null);
+    setCommitSuggestion(res.commitSuggestion);
+  }, [activeProjectName]);
+
+  const handleOverrideFileAuthorship = useCallback(
+    async (relativePath: string, origin: 'human' | 'ai') => {
+      if (!activeProjectName) return;
+      const res = await api.overrideFileAuthorship(activeProjectName, relativePath, origin);
+      setWorkspace((prev) =>
+        prev ? { ...prev, authorship: res.manifest, project: { ...prev.project, authorship: res.manifest.summary } } : prev
+      );
+      setProjects((prev) =>
+        prev.map((p) => (p.name === activeProjectName ? { ...p, authorship: res.manifest.summary } : p))
+      );
+      setCommitError(null);
+      setCommitSuggestion(res.commitSuggestion);
+    },
+    [activeProjectName]
+  );
+
   const handleSwitchProject = async (name: string) => {
     await refreshWorkspace(name, true);
   };
@@ -437,9 +466,12 @@ export default function App() {
               <ProjectsTool
                 projects={projects}
                 activeProjectName={activeProjectName}
+                activeAuthorship={workspace?.authorship ?? null}
                 onSwitchProject={handleSwitchProject}
                 onCreateProject={handleCreateProject}
                 onDeleteProject={handleDeleteProject}
+                onRescanAuthorship={handleRescanAuthorship}
+                onOverrideFileAuthorship={handleOverrideFileAuthorship}
               />
             )}
 
@@ -453,6 +485,7 @@ export default function App() {
                   setCommitError(null);
                   setCommitSuggestion(suggestion);
                 }}
+                onOverrideFileAuthorship={handleOverrideFileAuthorship}
               />
             )}
 
@@ -511,12 +544,14 @@ export default function App() {
             activeTab={activeTab}
             settings={effectiveSettings}
             backends={workspace?.backends ?? null}
+            authorship={workspace?.authorship ?? null}
             contextBreakdown={contextBreakdown}
             isSavingOverride={isSavingOverride}
             onSaveOverride={handleSaveOverride}
             onRefreshBackends={handleRefreshBackends}
             onUpdateKeepAlive={handleUpdateKeepAlive}
             onUnloadModel={handleUnloadModel}
+            onRescanAuthorship={handleRescanAuthorship}
           />
         </div>
 
@@ -534,12 +569,14 @@ export default function App() {
                 activeTab={activeTab}
                 settings={effectiveSettings}
                 backends={workspace?.backends ?? null}
+                authorship={workspace?.authorship ?? null}
                 contextBreakdown={contextBreakdown}
                 isSavingOverride={isSavingOverride}
                 onSaveOverride={handleSaveOverride}
                 onRefreshBackends={handleRefreshBackends}
                 onUpdateKeepAlive={handleUpdateKeepAlive}
                 onUnloadModel={handleUnloadModel}
+                onRescanAuthorship={handleRescanAuthorship}
               />
             </div>
           </div>

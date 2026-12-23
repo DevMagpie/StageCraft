@@ -8,6 +8,10 @@ interface FileEditorToolProps {
   stagePath: string;
   initialFile?: string;
   onSaved: (commitSuggestion: GitCommitSuggestion) => Promise<void>;
+  onOverrideFileAuthorship?: (
+    relativePath: string,
+    origin: 'human' | 'ai'
+  ) => Promise<void>;
 }
 
 export const FileEditorTool: React.FC<FileEditorToolProps> = ({
@@ -15,6 +19,7 @@ export const FileEditorTool: React.FC<FileEditorToolProps> = ({
   stagePath,
   initialFile,
   onSaved,
+  onOverrideFileAuthorship,
 }) => {
   const [files, setFiles] = useState<StageFileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string>('');
@@ -139,7 +144,7 @@ export const FileEditorTool: React.FC<FileEditorToolProps> = ({
           </button>
           <button
             type="button"
-            disabled={!selectedFile || saving || !isDirty}
+            disabled={!selectedFile || saving || !isDirty || selectedFile === 'authorship.yaml'}
             onClick={handleSave}
             className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
           >
@@ -202,19 +207,41 @@ export const FileEditorTool: React.FC<FileEditorToolProps> = ({
           )}
           {files.map((file) => {
             const active = file.name === selectedFile;
+            const auth = file.authorship;
+            const tag =
+              auth && auth.totalWords > 0
+                ? auth.origin === 'ai'
+                  ? 'AI'
+                  : auth.origin === 'mixed'
+                    ? `${auth.humanPercent}% H`
+                    : null
+                : null;
             return (
               <button
                 key={file.name}
                 type="button"
                 onClick={() => openFile(file.name)}
-                className={`w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
                   active
                     ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                 }`}
               >
-                <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-                <span className="truncate font-mono text-[11px]">{file.name}</span>
+                <span className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <span className="truncate font-mono text-[11px]">{file.name}</span>
+                </span>
+                {tag && (
+                  <span
+                    className={`shrink-0 font-mono text-[10px] tabular-nums ${
+                      auth?.origin === 'ai'
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {tag}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -224,13 +251,75 @@ export const FileEditorTool: React.FC<FileEditorToolProps> = ({
         <div className="flex-1 flex flex-col min-w-0 bg-white dark:bg-slate-950">
           {selectedFile ? (
             <>
-              <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-mono">{selectedFile}</span>
-                <span>{isDirty ? 'Unsaved edits' : 'Synced with disk'}</span>
+              <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="font-mono text-slate-800 dark:text-slate-200">{selectedFile}</span>
+                  {activeEntry?.authorship && (
+                    <span
+                      data-testid="file-authorship-summary"
+                      className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400"
+                    >
+                      ·{' '}
+                      {activeEntry.authorship.origin === 'human'
+                        ? `Human 100% (${activeEntry.authorship.totalWords}w)`
+                        : activeEntry.authorship.origin === 'ai'
+                          ? `AI 100% (${activeEntry.authorship.totalWords}w)`
+                          : `${activeEntry.authorship.humanPercent}% Human / ${activeEntry.authorship.aiPercent}% AI (${activeEntry.authorship.totalWords}w)`}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  {onOverrideFileAuthorship && activeEntry?.name !== 'authorship.yaml' && activeEntry?.prefixType !== 'Ov_' && (
+                    <div className="inline-flex items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={async () => {
+                          const relPath = stagePath ? `${stagePath}/${selectedFile}` : selectedFile;
+                          setSaving(true);
+                          try {
+                            await onOverrideFileAuthorship(relPath, 'human');
+                            await loadFiles(selectedFile);
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                        className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/50 cursor-pointer disabled:opacity-50"
+                      >
+                        Mark Human
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={async () => {
+                          const relPath = stagePath ? `${stagePath}/${selectedFile}` : selectedFile;
+                          setSaving(true);
+                          try {
+                            await onOverrideFileAuthorship(relPath, 'ai');
+                            await loadFiles(selectedFile);
+                          } finally {
+                            setSaving(false);
+                          }
+                        }}
+                        className="rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-violet-700 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/50 cursor-pointer disabled:opacity-50"
+                      >
+                        Mark AI
+                      </button>
+                    </div>
+                  )}
+                  <span>
+                    {selectedFile === 'authorship.yaml'
+                      ? 'Read-only sidecar (auto-managed)'
+                      : isDirty
+                        ? 'Unsaved edits'
+                        : 'Synced with disk'}
+                  </span>
+                </div>
               </div>
               <textarea
                 aria-label={`Edit ${selectedFile}`}
                 value={content}
+                readOnly={selectedFile === 'authorship.yaml'}
                 onChange={(e) => setContent(e.target.value)}
                 spellCheck={!isYaml}
                 className={`flex-1 w-full resize-none p-5 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none leading-relaxed ${

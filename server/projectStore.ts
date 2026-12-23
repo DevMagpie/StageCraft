@@ -31,6 +31,14 @@ import { commitProjectChanges, getUncommittedCount, hasGitRepo, initGitRepo } fr
 import { extractStageIdFromPath, resolveStageTemplateChain } from './stageTemplates.ts';
 import { DEFAULT_REGISTRY } from './registry.ts';
 import { DEFAULT_STORY_BEATS } from './beatStore.ts';
+import {
+  AUTHORSHIP_SIDECAR_FILE,
+  getOrCreateAuthorshipManifest,
+  normalizeRelativeProjectPath,
+  recordFileAuthorshipUpdate,
+  syncProjectAuthorship,
+  updateRunAuthorshipExclusion,
+} from './authorship.ts';
 
 const STARTER_PROJECT = 'Harbor_Chronicle';
 
@@ -79,12 +87,16 @@ export async function listProjects(projectsDir: string): Promise<ProjectSummary[
     const hasGit = await hasGitRepo(projectDir);
     const uncommittedCount = await getUncommittedCount(projectDir);
     const stageCount = await countStageIterations(projectDir);
+    const authorshipManifest = await getOrCreateAuthorshipManifest(projectsDir, entry.name).catch(
+      () => null
+    );
     summaries.push({
       name: entry.name,
       createdAt: stat.birthtime.toISOString(),
       stageCount,
       hasGit,
       uncommittedCount,
+      authorship: authorshipManifest?.summary,
     });
   }
 
@@ -229,6 +241,8 @@ export async function createProject(
     );
   }
 
+  const authorshipManifest = await syncProjectAuthorship(projectsDir, name, { forceWrite: true });
+
   await initGitRepo(projectDir);
   await commitProjectChanges(projectDir, `Initialize project ${name}`);
 
@@ -239,6 +253,7 @@ export async function createProject(
     stageCount: await countStageIterations(projectDir),
     hasGit: true,
     uncommittedCount: await getUncommittedCount(projectDir),
+    authorship: authorshipManifest.summary,
   };
 }
 
@@ -440,7 +455,15 @@ export async function listStageFiles(
   const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
   const stageDir = resolveStageDirectory(projectDir, stagePath);
   const direct = await readStageDirectFiles(stageDir);
-  return direct.files;
+  const manifest = await getOrCreateAuthorshipManifest(projectsDir, validName).catch(() => null);
+  if (!manifest) return direct.files;
+
+  const prefix = stagePath ? `${stagePath.replace(/^\/+|\/+$/g, '')}/` : '';
+  return direct.files.map((entry) => {
+    const rel = `${prefix}${entry.name}`;
+    const authorship = manifest.files[rel];
+    return authorship ? { ...entry, authorship } : entry;
+  });
 }
 
 export async function readStageFile(
@@ -467,14 +490,30 @@ export async function writeStageFile(
 ): Promise<{ fileName: string; relativeToProject: string }> {
   const validName = validateProjectName(projectName);
   const fileName = validateFileName(rawFileName);
+  if (fileName === AUTHORSHIP_SIDECAR_FILE) {
+    throw new Error('authorship.yaml is managed automatically by Stagecraft.');
+  }
   const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
   const stageDir = resolveStageDirectory(projectDir, stagePath);
   await fs.mkdir(stageDir, { recursive: true });
   const filePath = assertPathInside(stageDir, path.join(stageDir, fileName));
+  const previousText = await fs.readFile(filePath, 'utf8').catch(() => '');
   await fs.writeFile(filePath, content, 'utf8');
+  const relativeToProject = path.relative(projectDir, filePath);
+
+  await recordFileAuthorshipUpdate({
+    projectsDir,
+    projectName: validName,
+    relativeToProject,
+    previousText,
+    nextText: content,
+    editor: 'human',
+    fileKind: 'stage-file',
+  });
+
   return {
     fileName,
-    relativeToProject: path.relative(projectDir, filePath),
+    relativeToProject,
   };
 }
 
@@ -518,6 +557,8 @@ export async function createChildStage(
   const stagePath = parentStagePath
     ? `${parentStagePath}/${stageId}/${iterStr}`
     : `${stageId}/${iterStr}`;
+
+  await syncProjectAuthorship(projectsDir, validName, { forceWrite: true });
 
   return {
     stageId,
@@ -732,9 +773,25 @@ export async function saveToolRun(
     folderName: `${folderName}/${runIndex}`,
   };
 
+  const outputPath = path.join(runDir, 'output.md');
+  const previousText = await fs.readFile(outputPath, 'utf8').catch(() => '');
   const { output: _ignored, ...metaWithoutOutput } = fullRecord;
-  await fs.writeFile(path.join(runDir, 'output.md'), record.output, 'utf8');
+  await fs.writeFile(outputPath, record.output, 'utf8');
   await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(metaWithoutOutput), 'utf8');
+
+  const isManualAuthorRun = record.prompt.startsWith('[Author-written');
+  await recordFileAuthorshipUpdate({
+    projectsDir,
+    projectName: validName,
+    relativeToProject: normalizeRelativeProjectPath(path.relative(projectDir, outputPath)),
+    previousText,
+    nextText: record.output,
+    editor: isManualAuthorRun ? 'human' : 'ai',
+    fileKind: 'ai-run',
+    replaceAll: true,
+    model: isManualAuthorRun ? undefined : record.model,
+    excludedFromTotals: record.status === 'rejected',
+  });
 
   return {
     run: fullRecord,
@@ -773,10 +830,32 @@ export async function updateToolRunStatus(
     updatedAt: new Date().toISOString(),
   };
 
+  const outputPath = path.join(runDir, 'output.md');
   if (editedOutput !== undefined) {
-    await fs.writeFile(path.join(runDir, 'output.md'), finalOutput, 'utf8');
+    await fs.writeFile(outputPath, finalOutput, 'utf8');
   }
   await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(updatedMeta), 'utf8');
+
+  const relOutputPath = normalizeRelativeProjectPath(path.relative(projectDir, outputPath));
+  if (editedOutput !== undefined) {
+    await recordFileAuthorshipUpdate({
+      projectsDir,
+      projectName: validName,
+      relativeToProject: relOutputPath,
+      previousText: currentOutput,
+      nextText: finalOutput,
+      editor: 'human',
+      fileKind: 'ai-run',
+      excludedFromTotals: status === 'rejected',
+    });
+  } else {
+    await updateRunAuthorshipExclusion({
+      projectsDir,
+      projectName: validName,
+      relativeOutputPath: relOutputPath,
+      excluded: status === 'rejected',
+    });
+  }
 
   return {
     run: { ...updatedMeta, output: finalOutput },

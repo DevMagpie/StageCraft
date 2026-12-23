@@ -16,6 +16,12 @@ import {
   resolveStageDirectory,
   validateProjectName,
 } from './pathSafety.ts';
+import {
+  normalizeRelativeProjectPath,
+  recordAssembledSceneAuthorship,
+  recordFileAuthorshipUpdate,
+  updateRunAuthorshipExclusion,
+} from './authorship.ts';
 
 const BEAT_TOOL_FOLDER = 'Sp_12_DraftBeat';
 
@@ -328,9 +334,24 @@ export async function writeBeatRun(
     prefix: 'Sp_',
   };
 
+  const outputPath = path.join(runDir, 'output.md');
   const { output: _omitted, ...metaOnly } = fullRecord;
-  await fs.writeFile(path.join(runDir, 'output.md'), record.output, 'utf8');
+  await fs.writeFile(outputPath, record.output, 'utf8');
   await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(metaOnly), 'utf8');
+
+  const isManualBeat = record.prompt.startsWith('[Author-written');
+  await recordFileAuthorshipUpdate({
+    projectsDir,
+    projectName: validName,
+    relativeToProject: normalizeRelativeProjectPath(path.relative(projectDir, outputPath)),
+    previousText: '',
+    nextText: record.output,
+    editor: isManualBeat ? 'human' : 'ai',
+    fileKind: 'beat-prose',
+    replaceAll: true,
+    model: isManualBeat ? undefined : record.model,
+    excludedFromTotals: record.status === 'rejected',
+  });
 
   return {
     run: fullRecord,
@@ -399,6 +420,27 @@ export async function updateBeatRunMeta(
     await fs.writeFile(outPath, finalOutput, 'utf8');
   }
   await fs.writeFile(metaPath, YAML.stringify(updatedMeta), 'utf8');
+
+  const relOutPath = normalizeRelativeProjectPath(path.relative(projectDir, outPath));
+  if (patch.output !== undefined) {
+    await recordFileAuthorshipUpdate({
+      projectsDir,
+      projectName: validName,
+      relativeToProject: relOutPath,
+      previousText: existingOutput,
+      nextText: finalOutput,
+      editor: 'human',
+      fileKind: 'beat-prose',
+      excludedFromTotals: updatedMeta.status === 'rejected',
+    });
+  } else if (patch.status !== undefined) {
+    await updateRunAuthorshipExclusion({
+      projectsDir,
+      projectName: validName,
+      relativeOutputPath: relOutPath,
+      excluded: updatedMeta.status === 'rejected',
+    });
+  }
 
   return {
     run: { ...updatedMeta, output: finalOutput },
@@ -579,6 +621,20 @@ export async function assembleSceneProse(
   const deltaPath = assertPathInside(st12Dir, path.join(st12Dir, 'scene_delta.md'));
   await fs.writeFile(deltaPath, deltaSummary, 'utf8');
 
+  const activeBeatOutputPaths: string[] = [];
+  for (const slot of ws.beats) {
+    if (slot.activeRun && slot.activeRun.status !== 'rejected') {
+      const beatRel = `${st12StagePath}/${slot.activeRun.folderName}/output.md`;
+      activeBeatOutputPaths.push(beatRel);
+    }
+  }
+  await recordAssembledSceneAuthorship({
+    projectsDir,
+    projectName: validName,
+    st12StagePath,
+    activeBeatOutputPaths,
+  });
+
   return {
     assembledProse,
     deltaSummary,
@@ -586,6 +642,7 @@ export async function assembleSceneProse(
     changedPaths: [
       path.relative(projectDir, assembledPath),
       path.relative(projectDir, deltaPath),
+      'authorship.yaml',
     ],
   };
 }
