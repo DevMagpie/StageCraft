@@ -1,0 +1,31 @@
+# Local Docker Compose setup for Stagecraft
+# Start: docker compose up --build -d
+# Stop:  docker compose down
+
+services:
+  stagecraft:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stagecraft:local
+    restart: unless-stopped
+    ports:
+      - "${STAGECRAFT_PORT:-3000}:${STAGECRAFT_PORT:-3000}"
+    environment:
+      NODE_ENV: production
+      STAGECRAFT_HOST: "0.0.0.0"
+      STAGECRAFT_PORT: "${STAGECRAFT_PORT:-3000}"
+      STAGECRAFT_EXPECTED_DOMAIN: "${STAGECRAFT_EXPECTED_DOMAIN:-}"
+      STAGECRAFT_TRUST_PROXY: "${STAGECRAFT_TRUST_PROXY:-true}"
+      # Optional: pass server-side Gemini API key if using Gemini-backed features
+      # GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+    volumes:
+      # Named volume persists projects/, Git repos, server.yaml, backends.yaml, and registry.yaml.
+      # To edit flat files directly on your host, replace with: ./projects:/app/projects
+      - stagecraft_projects:/app/projects
+    # Uncomment if connecting to an Ollama server running on the Docker host machine:
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+
+volumes:
+  stagecraft_projects:

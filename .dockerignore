@@ -1,0 +1,27 @@
+# Dependencies and build artifacts
+node_modules
+dist
+dev-dist
+coverage
+*.log
+
+# Version control and local tooling
+.git
+.gitignore
+.DS_Store
+.aistudio
+.playwright-cli
+
+# Environment files and secrets (never bake into image)
+.env
+.env.*
+!.env.example
+
+# Runtime user projects and local server/backend configs
+projects
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+compose.yaml
+docker-compose.yml
