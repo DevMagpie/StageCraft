@@ -8,7 +8,7 @@ import type {
   RunStatus,
   SettingValueMap,
 } from './src/shared/types.ts';
-import { BackendRegistry } from './server/backends.ts';
+import { BackendRegistry, GenerationTimeoutError } from './server/backends.ts';
 import {
   applyDownstreamBeatChange,
   assembleSceneProse,
@@ -49,6 +49,7 @@ import {
   ensureBackendsYaml,
   ensureRegistryYaml,
   updateBackendsKeepAliveYaml,
+  type ParsedBackendsFile,
 } from './server/registry.ts';
 import {
   createDomainAndCorsMiddleware,
@@ -59,7 +60,29 @@ import {
 
 const PROJECTS_DIR = resolveProjectsDir();
 
+function buildBackendDefaults(backendsCfg: ParsedBackendsFile): {
+  globalDefaults: SettingValueMap;
+  backendDefaultModels: Record<string, string>;
+} {
+  const backendDefaultModels: Record<string, string> = {};
+  for (const [id, entry] of Object.entries(backendsCfg.backends)) {
+    if (entry.default_model) {
+      backendDefaultModels[id] = entry.default_model;
+    }
+  }
+  const globalDefaults: SettingValueMap = {
+    backend: backendsCfg.active_backend,
+    ...backendsCfg.defaults,
+  };
+  const activeDefaultModel = backendDefaultModels[backendsCfg.active_backend];
+  if (activeDefaultModel && !globalDefaults.model) {
+    globalDefaults.model = activeDefaultModel;
+  }
+  return { globalDefaults, backendDefaultModels };
+}
+
 function getErrorStatus(err: unknown): number {
+  if (err instanceof GenerationTimeoutError) return 504;
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('Request rejected:') || msg.includes('unresponsive')) return 503;
   if (msg.includes('Invalid') || msg.includes('escapes') || msg.includes('cannot be empty')) {
@@ -346,22 +369,15 @@ async function createApp() {
     try {
       const stagePath = String(req.query.stagePath ?? '');
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
-      const activeCfg = backendsCfg.backends[backendsCfg.active_backend];
-      if (activeCfg?.default_model && !globalDefaults.model) {
-        globalDefaults.model = activeCfg.default_model;
-      }
-
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
       res.json({ settings });
     } catch (err) {
@@ -384,21 +400,14 @@ async function createApp() {
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
-      const activeCfg = backendsCfg.backends[backendsCfg.active_backend];
-      if (activeCfg?.default_model && !globalDefaults.model) {
-        globalDefaults.model = activeCfg.default_model;
-      }
-
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         targetStagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
       const scopeLabel = scopePath || 'Project Root';
       res.json({
@@ -428,16 +437,14 @@ async function createApp() {
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
 
       const loadedFiles: Array<{ name: string; content: string }> = [];
@@ -516,16 +523,14 @@ async function createApp() {
       }
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
 
       const backendRegistry = new BackendRegistry(backendsCfg);
@@ -671,16 +676,14 @@ async function createApp() {
       }
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
 
       const backendRegistry = new BackendRegistry(backendsCfg);
@@ -792,7 +795,20 @@ async function createApp() {
       if (!res.headersSent) {
         sendError(res, err);
       } else {
-        sendEvent({ type: 'error', error: msg });
+        if (err instanceof GenerationTimeoutError) {
+          sendEvent({
+            type: 'error',
+            error: msg,
+            timedOut: true,
+            partialOutput: err.partialOutput,
+            model: err.model,
+            tokens: err.tokens,
+            tokensPerSecond: err.tokensPerSecond,
+            elapsedMs: err.elapsedMs,
+          });
+        } else {
+          sendEvent({ type: 'error', error: msg });
+        }
         res.end();
       }
     }
@@ -896,16 +912,14 @@ async function createApp() {
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
       const backendRegistry = new BackendRegistry(backendsCfg);
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
@@ -1020,16 +1034,14 @@ async function createApp() {
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
-      const globalDefaults: SettingValueMap = {
-        backend: backendsCfg.active_backend,
-        ...backendsCfg.defaults,
-      };
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
         req.params.name,
         stagePath,
         globalDefaults,
-        registryConfig
+        registryConfig,
+        backendDefaultModels
       );
       const backendRegistry = new BackendRegistry(backendsCfg);
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
@@ -1127,7 +1139,20 @@ async function createApp() {
       if (!res.headersSent) {
         sendError(res, err);
       } else {
-        sendEvent({ type: 'error', error: msg });
+        if (err instanceof GenerationTimeoutError) {
+          sendEvent({
+            type: 'error',
+            error: msg,
+            timedOut: true,
+            partialOutput: err.partialOutput,
+            model: err.model,
+            tokens: err.tokens,
+            tokensPerSecond: err.tokensPerSecond,
+            elapsedMs: err.elapsedMs,
+          });
+        } else {
+          sendEvent({ type: 'error', error: msg });
+        }
         res.end();
       }
     }

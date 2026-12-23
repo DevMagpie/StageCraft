@@ -274,6 +274,12 @@ export type GenerationStreamEvent =
   | {
       type: 'error';
       error: string;
+      timedOut?: boolean;
+      partialOutput?: string;
+      model?: string;
+      tokens?: number;
+      tokensPerSecond?: number;
+      elapsedMs?: number;
     };
 
 export interface ContextBreakdown {

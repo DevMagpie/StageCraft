@@ -50,7 +50,8 @@ export function resolveEffectiveSettings(
   globalDefaults: SettingValueMap,
   targetStagePath: string,
   overrideLayers: OverrideLayer[],
-  templateLayers: TemplateLayer[] = []
+  templateLayers: TemplateLayer[] = [],
+  backendDefaultModels: Record<string, string> = {}
 ): EffectiveSettings {
   const ancestorPaths = buildAncestorStagePaths(targetStagePath);
   const layerMap = new Map<string, OverrideLayer>();
@@ -69,6 +70,8 @@ export function resolveEffectiveSettings(
   };
 
   const provenance: Record<string, SettingProvenance> = {};
+  let backendRank = 0;
+  let modelRank = 0;
 
   for (const [key, val] of Object.entries(values)) {
     provenance[key] = {
@@ -83,6 +86,8 @@ export function resolveEffectiveSettings(
   for (const [key, val] of Object.entries(globalDefaults)) {
     if (val !== undefined) {
       values[key] = val;
+      if (key === 'backend') backendRank = 1;
+      if (key === 'model') modelRank = 1;
       provenance[key] = {
         value: val,
         sourceLabel: 'Global Default (backends.yaml)',
@@ -93,10 +98,13 @@ export function resolveEffectiveSettings(
     }
   }
 
-  for (const tpl of templateLayers) {
+  templateLayers.forEach((tpl, idx) => {
+    const rank = 2 + idx;
     for (const [key, val] of Object.entries(tpl.values)) {
       if (val !== undefined) {
         values[key] = val;
+        if (key === 'backend') backendRank = rank;
+        if (key === 'model') modelRank = rank;
         provenance[key] = {
           value: val,
           sourceLabel: tpl.label,
@@ -106,32 +114,53 @@ export function resolveEffectiveSettings(
         };
       }
     }
-  }
+  });
 
-  const ancestorScopes: EffectiveSettings['ancestorScopes'] = ancestorPaths.map((ancestorPath) => {
-    const layer = layerMap.get(ancestorPath);
-    const label = ancestorPath === '' ? 'Project Root' : ancestorPath;
-    const hasOverride = Boolean(layer && Object.keys(layer.values).length > 0);
-    if (layer) {
-      for (const [key, val] of Object.entries(layer.values)) {
-        if (val !== undefined) {
-          values[key] = val;
-          provenance[key] = {
-            value: val,
-            sourceLabel: `${label} (${layer.fileName ?? 'Ov_settings.yaml'})`,
-            sourcePath: ancestorPath,
-            sourceLayer: 'override',
-            isOverride: true,
-          };
+  const ancestorScopes: EffectiveSettings['ancestorScopes'] = ancestorPaths.map(
+    (ancestorPath, depth) => {
+      const layer = layerMap.get(ancestorPath);
+      const label = ancestorPath === '' ? 'Project Root' : ancestorPath;
+      const hasOverride = Boolean(layer && Object.keys(layer.values).length > 0);
+      const rank = 100 + depth;
+      if (layer) {
+        for (const [key, val] of Object.entries(layer.values)) {
+          if (val !== undefined) {
+            values[key] = val;
+            if (key === 'backend') backendRank = rank;
+            if (key === 'model') modelRank = rank;
+            provenance[key] = {
+              value: val,
+              sourceLabel: `${label} (${layer.fileName ?? 'Ov_settings.yaml'})`,
+              sourcePath: ancestorPath,
+              sourceLayer: 'override',
+              isOverride: true,
+            };
+          }
         }
       }
+      return {
+        stagePath: ancestorPath,
+        label,
+        hasOverride,
+      };
     }
-    return {
-      stagePath: ancestorPath,
-      label,
-      hasOverride,
+  );
+
+  // If backend was selected/overridden at a higher precedence layer than model,
+  // sync model to that backend's configured default instead of keeping a stale model.
+  const resolvedBackend = String(values.backend || '');
+  const backendDefaultModel = backendDefaultModels[resolvedBackend];
+  if (backendDefaultModel && backendRank > modelRank) {
+    const backendProv = provenance.backend;
+    values.model = backendDefaultModel;
+    provenance.model = {
+      value: backendDefaultModel,
+      sourceLabel: `Default for ${resolvedBackend} (backends.yaml)`,
+      sourcePath: backendProv?.sourcePath ?? '__global__',
+      sourceLayer: backendProv?.sourceLayer === 'system' ? 'system' : 'global',
+      isOverride: false,
     };
-  });
+  }
 
   return {
     values,

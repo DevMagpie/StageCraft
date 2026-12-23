@@ -621,7 +621,8 @@ export async function getStageEffectiveSettings(
   projectName: string,
   targetStagePath: string,
   globalDefaults: SettingValueMap,
-  registry: RegistryConfig = DEFAULT_REGISTRY
+  registry: RegistryConfig = DEFAULT_REGISTRY,
+  backendDefaultModels: Record<string, string> = {}
 ): Promise<EffectiveSettings> {
   const stageId = extractStageIdFromPath(targetStagePath);
   const templateResult = resolveStageTemplateChain(registry, stageId);
@@ -630,7 +631,8 @@ export async function getStageEffectiveSettings(
     globalDefaults,
     targetStagePath,
     layers,
-    templateResult.inheritanceChain
+    templateResult.inheritanceChain,
+    backendDefaultModels
   );
 }
 

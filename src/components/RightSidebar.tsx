@@ -60,6 +60,25 @@ function formatExpiry(expiresAt?: string): string {
   return remMins > 0 ? `Unloads in ${hours}h ${remMins}m` : `Unloads in ${hours}h`;
 }
 
+type BackendSummaryEntry = BackendStatusSummary['backends'][number];
+
+function resolveSyncedModelDraft(
+  backendInfo: BackendSummaryEntry | undefined,
+  candidateModel: string
+): string {
+  const candidate = candidateModel.trim();
+  if (!backendInfo) return '';
+  const models = backendInfo.availableModels;
+  if (models.length > 0) {
+    if (candidate && models.some((m) => m.name === candidate)) return candidate;
+    if (backendInfo.defaultModel && models.some((m) => m.name === backendInfo.defaultModel)) {
+      return backendInfo.defaultModel;
+    }
+    return models[0].name;
+  }
+  return backendInfo.defaultModel || candidate;
+}
+
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   activeTab,
   settings,
@@ -75,6 +94,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 }) => {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState<string>('');
+  const [pairedModelDraft, setPairedModelDraft] = useState<string>('');
   const [scopePath, setScopePath] = useState<string>('');
 
   const [keepAliveDraft, setKeepAliveDraft] = useState<string>(
@@ -101,14 +121,88 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const activeBackendInfo = backends?.backends.find(
     (b) => b.id === (settings?.values.backend || backends.activeBackendId)
   );
+  const draftBackendInfo =
+    editingKey === 'backend'
+      ? backends?.backends.find((b) => b.id === draftValue)
+      : undefined;
+
+  const modelMismatch = Boolean(
+    activeBackendInfo &&
+      activeBackendInfo.reachable &&
+      activeBackendInfo.availableModels.length > 0 &&
+      settings &&
+      !activeBackendInfo.availableModels.some(
+        (m) => m.name === String(settings.values.model ?? '')
+      )
+  );
+
+  // Keep model select value strictly matched to a real option if backend models refresh while editing
+  useEffect(() => {
+    if (editingKey === 'model' && activeBackendInfo && activeBackendInfo.availableModels.length > 0) {
+      const synced = resolveSyncedModelDraft(activeBackendInfo, draftValue);
+      if (synced !== draftValue) {
+        setDraftValue(synced);
+      }
+    }
+  }, [editingKey, activeBackendInfo, draftValue]);
 
   const startEditing = (key: string, currentVal: string | number | boolean) => {
     setEditingKey(key);
-    setDraftValue(String(currentVal ?? ''));
     setScopePath(activeTab?.stagePath ?? '');
+    const raw = String(currentVal ?? '');
+
+    if (key === 'backend') {
+      const availableBackends = backends?.backends ?? [];
+      const matched = availableBackends.some((b) => b.id === raw)
+        ? raw
+        : availableBackends[0]?.id ?? raw;
+      const targetBackend = availableBackends.find((b) => b.id === matched);
+      setDraftValue(matched);
+      setPairedModelDraft(
+        resolveSyncedModelDraft(targetBackend, String(settings?.values.model ?? ''))
+      );
+      return;
+    }
+
+    if (key === 'model') {
+      setDraftValue(resolveSyncedModelDraft(activeBackendInfo, raw));
+      return;
+    }
+
+    setDraftValue(raw);
+  };
+
+  const handleBackendDraftChange = (nextBackendId: string) => {
+    setDraftValue(nextBackendId);
+    const nextBackend = backends?.backends.find((b) => b.id === nextBackendId);
+    const isSameBackend = nextBackendId === String(settings?.values.backend ?? '');
+    const candidate = isSameBackend ? String(settings?.values.model ?? '') : '';
+    setPairedModelDraft(resolveSyncedModelDraft(nextBackend, candidate));
   };
 
   const submitOverride = async (key: string) => {
+    if (key === 'backend') {
+      const nextBackendId = draftValue.trim();
+      const nextBackend = backends?.backends.find((b) => b.id === nextBackendId);
+      const syncedModel = nextBackend
+        ? resolveSyncedModelDraft(nextBackend, pairedModelDraft)
+        : pairedModelDraft.trim();
+      const updates: SettingValueMap = { backend: nextBackendId };
+      if (syncedModel) {
+        updates.model = syncedModel;
+      }
+      await onSaveOverride(scopePath, updates);
+      setEditingKey(null);
+      return;
+    }
+
+    if (key === 'model') {
+      const syncedModel = resolveSyncedModelDraft(activeBackendInfo, draftValue);
+      await onSaveOverride(scopePath, { model: syncedModel });
+      setEditingKey(null);
+      return;
+    }
+
     let parsed: string | number = draftValue;
     if (key === 'temperature') {
       parsed = Math.max(0, Math.min(2, Number(draftValue) || 0.7));
@@ -124,6 +218,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const clearOverride = async (key: string, clearScopePath: string) => {
     await onSaveOverride(clearScopePath, { [key]: undefined });
     setEditingKey(null);
+  };
+
+  const handleQuickSyncModel = async () => {
+    if (!activeBackendInfo) return;
+    const syncedModel = resolveSyncedModelDraft(
+      activeBackendInfo,
+      String(settings?.values.model ?? '')
+    );
+    if (!syncedModel) return;
+    await onSaveOverride(activeTab?.stagePath ?? '', { model: syncedModel });
   };
 
   const handleRefreshBackends = async () => {
@@ -559,6 +663,24 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                         <div className="font-mono text-[11px] text-slate-900 dark:text-slate-100 break-words bg-slate-50 dark:bg-slate-950/50 rounded px-2 py-1">
                           {String(val ?? '')}
                         </div>
+                        {def.key === 'model' && modelMismatch && activeBackendInfo && (
+                          <div
+                            data-testid="model-mismatch-warning"
+                            className="flex items-center justify-between gap-2 rounded border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 px-2 py-1 text-[10px] text-amber-800 dark:text-amber-300"
+                          >
+                            <span className="truncate">
+                              Not listed on <span className="font-mono">{activeBackendInfo.id}</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isSavingOverride}
+                              onClick={handleQuickSyncModel}
+                              className="font-semibold underline shrink-0 disabled:opacity-50 cursor-pointer"
+                            >
+                              Sync
+                            </button>
+                          </div>
+                        )}
                         {prov && (
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                             <span
@@ -588,27 +710,62 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                     ) : (
                       <div className="space-y-2 pt-1">
                         {def.key === 'backend' ? (
-                          <select
-                            aria-label="Override backend"
-                            value={draftValue}
-                            onChange={(e) => setDraftValue(e.target.value)}
-                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
-                          >
-                            {(backends?.backends ?? []).map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.id} ({b.label})
-                              </option>
-                            ))}
-                            {!(backends?.backends ?? []).some((b) => b.id === 'ollama') && (
-                              <option value="ollama">ollama (requires backends.yaml)</option>
-                            )}
-                          </select>
+                          <div className="space-y-2">
+                            <select
+                              aria-label="Override backend"
+                              value={draftValue}
+                              onChange={(e) => handleBackendDraftChange(e.target.value)}
+                              className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
+                            >
+                              {(backends?.backends ?? []).map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.id} ({b.label})
+                                </option>
+                              ))}
+                              {!(backends?.backends ?? []).some((b) => b.id === 'ollama') && (
+                                <option value="ollama">ollama (requires backends.yaml)</option>
+                              )}
+                            </select>
+                            <div>
+                              <label
+                                htmlFor="paired-backend-model"
+                                className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1"
+                              >
+                                Synced model for <span className="font-mono">{draftValue}</span>
+                              </label>
+                              {draftBackendInfo && draftBackendInfo.availableModels.length > 0 ? (
+                                <select
+                                  id="paired-backend-model"
+                                  aria-label="Synced model for selected backend"
+                                  value={resolveSyncedModelDraft(draftBackendInfo, pairedModelDraft)}
+                                  onChange={(e) => setPairedModelDraft(e.target.value)}
+                                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
+                                >
+                                  {draftBackendInfo.availableModels.map((m) => (
+                                    <option key={m.name} value={m.name}>
+                                      {m.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  id="paired-backend-model"
+                                  aria-label="Synced model for selected backend"
+                                  type="text"
+                                  value={pairedModelDraft}
+                                  onChange={(e) => setPairedModelDraft(e.target.value)}
+                                  placeholder="Default model for this backend"
+                                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono text-slate-900 dark:text-slate-100"
+                                />
+                              )}
+                            </div>
+                          </div>
                         ) : def.key === 'model' &&
                           activeBackendInfo &&
                           activeBackendInfo.availableModels.length > 0 ? (
                           <select
                             aria-label="Override model"
-                            value={draftValue}
+                            value={resolveSyncedModelDraft(activeBackendInfo, draftValue)}
                             onChange={(e) => setDraftValue(e.target.value)}
                             className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
                           >

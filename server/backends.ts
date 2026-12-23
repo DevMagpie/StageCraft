@@ -41,6 +41,92 @@ export type StreamCallback = (
   event: Extract<GenerationStreamEvent, { type: 'status' | 'chunk' }>
 ) => void;
 
+export interface GenerationTimeoutDetails {
+  timeoutMs: number;
+  partialOutput: string;
+  model: string;
+  backendId: string;
+  tokens: number;
+  tokensPerSecond?: number;
+  elapsedMs: number;
+}
+
+export class GenerationTimeoutError extends Error {
+  readonly timedOut = true;
+  readonly timeoutMs: number;
+  readonly partialOutput: string;
+  readonly model: string;
+  readonly backendId: string;
+  readonly tokens: number;
+  readonly tokensPerSecond?: number;
+  readonly elapsedMs: number;
+
+  constructor(message: string, details: GenerationTimeoutDetails) {
+    super(message);
+    this.name = 'GenerationTimeoutError';
+    this.timeoutMs = details.timeoutMs;
+    this.partialOutput = details.partialOutput;
+    this.model = details.model;
+    this.backendId = details.backendId;
+    this.tokens = details.tokens;
+    this.tokensPerSecond = details.tokensPerSecond;
+    this.elapsedMs = details.elapsedMs;
+  }
+}
+
+/**
+ * Inactivity timeout controller that resets its countdown whenever the backend
+ * sends a response header or stream chunk.
+ */
+export class IdleTimeoutController {
+  private readonly controller = new AbortController();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private _timedOut = false;
+  private readonly timeoutMs: number;
+  private readonly onTimeout?: () => void;
+
+  constructor(timeoutMs: number, onTimeout?: () => void) {
+    this.timeoutMs = Math.max(50, timeoutMs);
+    this.onTimeout = onTimeout;
+    this.reset();
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  get timedOut(): boolean {
+    return this._timedOut;
+  }
+
+  reset(): void {
+    if (this._timedOut || this.controller.signal.aborted) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+    }
+    this.timer = setTimeout(() => {
+      this._timedOut = true;
+      this.onTimeout?.();
+      this.controller.abort(
+        new Error(`No response received within ${formatTimeoutDuration(this.timeoutMs)}.`)
+      );
+    }, this.timeoutMs);
+  }
+
+  clear(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+}
+
+function formatTimeoutDuration(timeoutMs: number): string {
+  if (timeoutMs < 1000) return `${Math.round(timeoutMs)}ms`;
+  const seconds = timeoutMs / 1000;
+  return Number.isInteger(seconds) ? `${seconds}s` : `${seconds.toFixed(1)}s`;
+}
+
 export interface LLMBackend {
   readonly id: string;
   readonly label: string;
@@ -455,7 +541,7 @@ export class OllamaBackend implements LLMBackend {
     this.endpoint = parsedUrl.toString().replace(/\/+$/, '');
     this.defaultModel = config.default_model ?? 'llama3.1:8b';
     this.defaultKeepAlive = normalizeKeepAlive(config.keep_alive).label;
-    this.timeoutMs = Math.max(1000, Math.min(300000, Number(config.timeout_ms) || 120000));
+    this.timeoutMs = Math.max(1000, Math.min(600000, Number(config.timeout_ms) || 120000));
   }
 
   async healthCheck(): Promise<{ reachable: boolean; error?: string }> {
@@ -714,6 +800,8 @@ export class OllamaBackend implements LLMBackend {
     const messages = this.buildMessages(request);
     const selectedModel = request.model || this.defaultModel;
     const keepAlive = normalizeKeepAlive(request.keepAlive ?? this.defaultKeepAlive).apiValue;
+    const startedAt = Date.now();
+    const idleTimeout = new IdleTimeoutController(this.timeoutMs);
     let response: Response;
     try {
       response = await fetch(`${this.endpoint}/api/chat`, {
@@ -730,9 +818,24 @@ export class OllamaBackend implements LLMBackend {
             num_predict: request.maxTokens,
           },
         }),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: idleTimeout.signal,
       });
+      idleTimeout.reset();
     } catch (err) {
+      idleTimeout.clear();
+      if (idleTimeout.timedOut) {
+        throw new GenerationTimeoutError(
+          `Ollama at ${this.endpoint} timed out after ${formatTimeoutDuration(this.timeoutMs)} without responding.`,
+          {
+            timeoutMs: this.timeoutMs,
+            partialOutput: '',
+            model: selectedModel,
+            backendId: this.id,
+            tokens: 0,
+            elapsedMs: Date.now() - startedAt,
+          }
+        );
+      }
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Request rejected: Ollama backend at ${this.endpoint} is unresponsive (${detail}). Verify the remote machine is running Ollama and reachable.`
@@ -740,13 +843,14 @@ export class OllamaBackend implements LLMBackend {
     }
 
     if (!response.ok) {
+      idleTimeout.clear();
       const errText = await response.text().catch(() => '');
       throw new Error(
         `Request rejected by Ollama (${response.status}): ${errText || response.statusText}`
       );
     }
 
-    const payload = (await response.json()) as {
+    let payload: {
       message?: { content?: string };
       prompt_eval_count?: number;
       prompt_eval_duration?: number;
@@ -755,6 +859,26 @@ export class OllamaBackend implements LLMBackend {
       load_duration?: number;
       total_duration?: number;
     };
+    try {
+      payload = (await response.json()) as typeof payload;
+    } catch (err) {
+      if (idleTimeout.timedOut) {
+        throw new GenerationTimeoutError(
+          `Ollama at ${this.endpoint} timed out after ${formatTimeoutDuration(this.timeoutMs)} while finishing the response.`,
+          {
+            timeoutMs: this.timeoutMs,
+            partialOutput: '',
+            model: selectedModel,
+            backendId: this.id,
+            tokens: 0,
+            elapsedMs: Date.now() - startedAt,
+          }
+        );
+      }
+      throw err;
+    } finally {
+      idleTimeout.clear();
+    }
 
     return this.buildResult(
       selectedModel,
@@ -818,9 +942,38 @@ export class OllamaBackend implements LLMBackend {
       });
     }
 
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    const idleTimeout = new IdleTimeoutController(this.timeoutMs, () => {
+      activeReader?.cancel().catch(() => {});
+    });
     const combinedSignal = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])
-      : AbortSignal.timeout(this.timeoutMs);
+      ? AbortSignal.any([signal, idleTimeout.signal])
+      : idleTimeout.signal;
+
+    const buildTimeoutError = (
+      partialOutput: string,
+      tokenCount: number,
+      firstTokenAt: number | null
+    ): GenerationTimeoutError => {
+      const now = Date.now();
+      const liveTps =
+        firstTokenAt !== null && tokenCount > 0
+          ? Number((tokenCount / Math.max(0.05, (now - firstTokenAt) / 1000)).toFixed(1))
+          : undefined;
+      const waitLabel = formatTimeoutDuration(this.timeoutMs);
+      const message = partialOutput.trim()
+        ? `Ollama stopped responding for ${waitLabel}. Showing partial output received before the timeout.`
+        : `Ollama did not respond within ${waitLabel}. Verify the model is loaded and reachable.`;
+      return new GenerationTimeoutError(message, {
+        timeoutMs: this.timeoutMs,
+        partialOutput,
+        model: selectedModel,
+        backendId: this.id,
+        tokens: tokenCount,
+        tokensPerSecond: liveTps,
+        elapsedMs: now - startedAt,
+      });
+    };
 
     let response: Response;
     try {
@@ -840,7 +993,15 @@ export class OllamaBackend implements LLMBackend {
         }),
         signal: combinedSignal,
       });
+      idleTimeout.reset();
     } catch (err) {
+      idleTimeout.clear();
+      if (idleTimeout.timedOut) {
+        throw buildTimeoutError('', 0, null);
+      }
+      if (signal?.aborted) {
+        throw new Error('Generation aborted by client.');
+      }
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(
         `Request rejected: Ollama backend at ${this.endpoint} is unresponsive (${detail}). Verify the remote machine is running Ollama and reachable.`
@@ -848,6 +1009,7 @@ export class OllamaBackend implements LLMBackend {
     }
 
     if (!response.ok) {
+      idleTimeout.clear();
       const errText = await response.text().catch(() => '');
       throw new Error(
         `Request rejected by Ollama (${response.status}): ${errText || response.statusText}`
@@ -855,10 +1017,12 @@ export class OllamaBackend implements LLMBackend {
     }
 
     if (!response.body) {
+      idleTimeout.clear();
       throw new Error(`Request rejected: Ollama at ${this.endpoint} returned an empty stream.`);
     }
 
     const reader = response.body.getReader();
+    activeReader = reader;
     const decoder = new TextDecoder();
     let buffer = '';
     let assembled = '';
@@ -877,7 +1041,13 @@ export class OllamaBackend implements LLMBackend {
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (idleTimeout.timedOut) {
+          throw buildTimeoutError(assembled, tokenCount, firstTokenAt);
+        }
         if (done) break;
+        // Reset idle timeout whenever any data arrives from Ollama
+        idleTimeout.reset();
+
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
@@ -933,7 +1103,17 @@ export class OllamaBackend implements LLMBackend {
           }
         }
       }
+    } catch (err) {
+      if (idleTimeout.timedOut) {
+        throw buildTimeoutError(assembled, tokenCount, firstTokenAt);
+      }
+      if (signal?.aborted) {
+        throw new Error('Generation aborted by client.');
+      }
+      throw err;
     } finally {
+      idleTimeout.clear();
+      activeReader = null;
       reader.releaseLock();
     }
 

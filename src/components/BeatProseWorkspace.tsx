@@ -111,6 +111,14 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     beatIndex: number;
     state: LiveStreamState;
   } | null>(null);
+  const [partialBeatTimeout, setPartialBeatTimeout] = useState<{
+    beatIndex: number;
+    message: string;
+    text: string;
+    tokens: number;
+    tokensPerSecond?: number;
+    elapsedMs: number;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -150,6 +158,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     setNotice(null);
     setShowAssembledPanel(false);
     setDownstreamModalBeat(null);
+    setPartialBeatTimeout(null);
     loadBeats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectName, stagePath]);
@@ -211,6 +220,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    setPartialBeatTimeout((prev) => (prev?.beatIndex === beatIndex ? null : prev));
     setLiveBeatStream({
       beatIndex,
       state: {
@@ -227,6 +237,14 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     let completedState: BeatWorkspaceState | null = null;
     let completedCommit: GitCommitSuggestion | null = null;
     let streamError: string | null = null;
+    let streamPartial: {
+      beatIndex: number;
+      message: string;
+      text: string;
+      tokens: number;
+      tokensPerSecond?: number;
+      elapsedMs: number;
+    } | null = null;
 
     await api.streamBeatRun(
       projectName,
@@ -272,6 +290,16 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
           completedCommit = event.commitSuggestion;
         } else if (event.type === 'error') {
           streamError = event.error;
+          if (event.partialOutput && event.partialOutput.trim().length > 0) {
+            streamPartial = {
+              beatIndex,
+              message: event.error,
+              text: event.partialOutput,
+              tokens: event.tokens ?? 0,
+              tokensPerSecond: event.tokensPerSecond,
+              elapsedMs: event.elapsedMs ?? 0,
+            };
+          }
         }
       },
       controller.signal
@@ -279,6 +307,11 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
 
     if (abortRef.current === controller) {
       abortRef.current = null;
+    }
+
+    if (streamPartial) {
+      setPartialBeatTimeout(streamPartial);
+      return null;
     }
 
     if (streamError) {
@@ -812,6 +845,63 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
                     onStop={handleStopStream}
                     testId={`beat-generation-status-${idx}`}
                   />
+                )}
+
+                {/* Preserved Partial Output on Beat Timeout */}
+                {partialBeatTimeout && partialBeatTimeout.beatIndex === idx && (
+                  <div
+                    role="alert"
+                    data-testid={`beat-timeout-partial-${idx}`}
+                    className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <div>
+                          <div className="font-semibold">
+                            Beat {idx} Timed Out — Partial Output Preserved
+                          </div>
+                          <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                            {partialBeatTimeout.message}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                        {partialBeatTimeout.tokens > 0 && `${partialBeatTimeout.tokens} tok · `}
+                        {partialBeatTimeout.tokensPerSecond
+                          ? `${partialBeatTimeout.tokensPerSecond.toFixed(1)} tok/s · `
+                          : ''}
+                        {(partialBeatTimeout.elapsedMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+                    <div className="rounded border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3 max-h-56 overflow-y-auto font-serif text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
+                      {partialBeatTimeout.text}
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPartialBeatTimeout(null)}
+                        className="rounded border border-amber-300 dark:border-amber-800 px-2.5 py-1 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualDraftByBeat((prev) => ({
+                            ...prev,
+                            [idx]: partialBeatTimeout.text,
+                          }));
+                          setEditingBeatIndex(idx);
+                          setPartialBeatTimeout(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-amber-700 dark:bg-amber-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-800 dark:hover:bg-amber-500 cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                        Open in Manual Editor
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {/* Prose Output or Manual Editor */}

@@ -59,6 +59,14 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [showCollapsedReply, setShowCollapsedReply] = useState(false);
   const [running, setRunning] = useState(false);
   const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
+  const [partialTimeoutOutput, setPartialTimeoutOutput] = useState<{
+    message: string;
+    text: string;
+    model?: string;
+    tokens: number;
+    tokensPerSecond?: number;
+    elapsedMs: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -88,6 +96,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     setFollowUpInput('');
     setManualDraft('');
     setIsEditingManual(false);
+    setPartialTimeoutOutput(null);
     setError(null);
     loadInitialData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,6 +169,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
 
     setRunning(true);
     setError(null);
+    setPartialTimeoutOutput(null);
     setLiveStream({
       phase: 'checking',
       message: 'Checking model status...',
@@ -172,6 +182,14 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     let completedRun: SavedRunRecord | null = null;
     let completedCommit: GitCommitSuggestion | null = null;
     let streamError: string | null = null;
+    let streamTimeoutPartial: {
+      message: string;
+      text: string;
+      model?: string;
+      tokens: number;
+      tokensPerSecond?: number;
+      elapsedMs: number;
+    } | null = null;
 
     try {
       await api.streamAiRun(
@@ -214,13 +232,27 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             completedCommit = event.commitSuggestion;
           } else if (event.type === 'error') {
             streamError = event.error;
+            if (event.partialOutput && event.partialOutput.trim().length > 0) {
+              streamTimeoutPartial = {
+                message: event.error,
+                text: event.partialOutput,
+                model: event.model,
+                tokens: event.tokens ?? 0,
+                tokensPerSecond: event.tokensPerSecond,
+                elapsedMs: event.elapsedMs ?? 0,
+              };
+            }
           }
         },
         controller.signal
       );
 
       if (streamError) {
-        setError(streamError);
+        if (streamTimeoutPartial) {
+          setPartialTimeoutOutput(streamTimeoutPartial);
+        } else {
+          setError(streamError);
+        }
         return;
       }
 
@@ -431,6 +463,61 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               <div className="mt-0.5">{error}</div>
             </div>
           </div>
+        )}
+
+        {/* Preserved Partial Output on Idle Timeout */}
+        {partialTimeoutOutput && (
+          <section
+            role="alert"
+            data-testid="ai-timeout-partial"
+            className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <div className="font-semibold">Generation Timed Out — Partial Output Preserved</div>
+                  <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                    {partialTimeoutOutput.message}
+                  </p>
+                </div>
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                {partialTimeoutOutput.tokens > 0 && `${partialTimeoutOutput.tokens} tok · `}
+                {partialTimeoutOutput.tokensPerSecond
+                  ? `${partialTimeoutOutput.tokensPerSecond.toFixed(1)} tok/s · `
+                  : ''}
+                {(partialTimeoutOutput.elapsedMs / 1000).toFixed(1)}s
+              </div>
+            </div>
+            <div
+              data-testid="ai-timeout-partial-text"
+              className="rounded-md border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3.5 max-h-64 overflow-y-auto font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap"
+            >
+              {partialTimeoutOutput.text}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPartialTimeoutOutput(null)}
+                className="rounded-md border border-amber-300 dark:border-amber-800 px-3 py-1.5 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setManualDraft(partialTimeoutOutput.text);
+                  setIsEditingManual(true);
+                  setPartialTimeoutOutput(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 dark:bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 dark:hover:bg-amber-500 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                Open in Manual Editor
+              </button>
+            </div>
+          </section>
         )}
 
         {/* Stage Context Files Selector */}

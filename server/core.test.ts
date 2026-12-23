@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BackendRegistry } from './backends';
+import {
+  BackendRegistry,
+  GenerationTimeoutError,
+  IdleTimeoutController,
+  OllamaBackend,
+} from './backends';
 import { calculateContextBreakdown } from './contextBudget';
 import { resolveEffectiveSettings } from './overrides';
 import {
@@ -663,3 +669,171 @@ test('authorship.yaml tracks word-level human vs AI splits, excludes rejected AI
   }
 });
 
+test('resolveEffectiveSettings syncs model to backend default when backend overrides at a higher layer', () => {
+  const defaults = { backend: 'lorem_ipsum', model: 'lorem-editorial-v1' };
+  const backendDefaults = {
+    lorem_ipsum: 'lorem-editorial-v1',
+    ollama: 'llama3.2:latest',
+  };
+
+  // Child overrides backend without specifying model -> syncs to ollama default
+  const switchedOnly = resolveEffectiveSettings(
+    defaults,
+    'St_0/0',
+    [{ stagePath: 'St_0/0', label: 'St_0/0', values: { backend: 'ollama' } }],
+    [],
+    backendDefaults
+  );
+  assert.equal(switchedOnly.values.backend, 'ollama');
+  assert.equal(switchedOnly.values.model, 'llama3.2:latest');
+  assert.equal(switchedOnly.provenance.model.isOverride, false);
+
+  // Child overrides both backend and model -> explicit model wins
+  const switchedBoth = resolveEffectiveSettings(
+    defaults,
+    'St_0/0',
+    [
+      {
+        stagePath: 'St_0/0',
+        label: 'St_0/0',
+        values: { backend: 'ollama', model: 'mistral:7b' },
+      },
+    ],
+    [],
+    backendDefaults
+  );
+  assert.equal(switchedBoth.values.backend, 'ollama');
+  assert.equal(switchedBoth.values.model, 'mistral:7b');
+  assert.equal(switchedBoth.provenance.model.isOverride, true);
+});
+
+test('IdleTimeoutController resets on activity and aborts after inactivity', async () => {
+  let triggered = 0;
+  const idle = new IdleTimeoutController(80, () => {
+    triggered += 1;
+  });
+
+  // Keep resetting every 40ms across 160ms (> 2x timeout)
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 40));
+    idle.reset();
+  }
+  assert.equal(idle.timedOut, false);
+  assert.equal(triggered, 0);
+
+  // Wait past inactivity limit
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(idle.timedOut, true);
+  assert.equal(idle.signal.aborted, true);
+  assert.equal(triggered, 1);
+  idle.clear();
+});
+
+test('OllamaBackend.generateStream resets idle timeout during active streaming and preserves partial output on stall', async () => {
+  let mode: 'active' | 'stall' = 'active';
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/ps') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ name: 'test-model', size: 1000, size_vram: 1000 }] }));
+      return;
+    }
+    if (req.url === '/api/chat') {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        if (mode === 'active') {
+          const chunks = ['One ', 'two ', 'three ', 'four ', 'done.'];
+          let i = 0;
+          const interval = setInterval(() => {
+            if (res.writableEnded || res.destroyed) {
+              clearInterval(interval);
+              return;
+            }
+            const isLast = i === chunks.length - 1;
+            res.write(
+              JSON.stringify({
+                message: { content: chunks[i] },
+                done: isLast,
+                ...(isLast ? { eval_count: 5, eval_duration: 1_500_000_000 } : {}),
+              }) + '\n'
+            );
+            i += 1;
+            if (isLast) {
+              clearInterval(interval);
+              res.end();
+            }
+          }, 300);
+        } else {
+          res.write(JSON.stringify({ message: { content: 'Partial opening ' }, done: false }) + '\n');
+          setTimeout(() => {
+            if (!res.writableEnded && !res.destroyed) {
+              res.write(JSON.stringify({ message: { content: 'sentence before stall.' }, done: false }) + '\n');
+            }
+          }, 200);
+          // Intentionally keep connection open without further data so idle timeout triggers
+        }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  const endpoint = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const backend = new OllamaBackend('ollama_test', {
+      endpoint,
+      default_model: 'test-model',
+      timeout_ms: 1000,
+    });
+
+    // 1. Active stream lasts ~1.5s (> 1s timeout), completes without timing out
+    const result = await backend.generateStream(
+      {
+        model: 'test-model',
+        systemPrompt: 'sys',
+        contextFiles: [],
+        prompt: 'hello',
+        history: [],
+        temperature: 0.7,
+        numCtx: 2048,
+        maxTokens: 128,
+      },
+      () => {}
+    );
+    assert.equal(result.output, 'One two three four done.');
+
+    // 2. Stalled stream throws GenerationTimeoutError with preserved partial output
+    mode = 'stall';
+    await assert.rejects(
+      () =>
+        backend.generateStream(
+          {
+            model: 'test-model',
+            systemPrompt: 'sys',
+            contextFiles: [],
+            prompt: 'stall please',
+            history: [],
+            temperature: 0.7,
+            numCtx: 2048,
+            maxTokens: 128,
+          },
+          () => {}
+        ),
+      (err: unknown) => {
+        assert(err instanceof GenerationTimeoutError, 'Expected GenerationTimeoutError');
+        assert.equal(err.timedOut, true);
+        assert.equal(err.partialOutput, 'Partial opening sentence before stall.');
+        assert.equal(err.tokens, 2);
+        return true;
+      }
+    );
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
