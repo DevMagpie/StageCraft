@@ -116,12 +116,19 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({ breakdown, compact =
             Attached context files
           </div>
           <ul className="space-y-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
-            {breakdown.fileBreakdown.map((f) => (
-              <li key={f.name} className="flex items-center justify-between">
-                <span className="truncate">{f.name}</span>
-                <span className="tabular-nums shrink-0 ml-2">{f.tokens} tok</span>
-              </li>
-            ))}
+            {breakdown.fileBreakdown.map((f) => {
+              const parts = f.name.split('/');
+              const display =
+                parts.length <= 2 ? f.name : `…/${parts.slice(-2).join('/')}`;
+              return (
+                <li key={f.name} className="flex items-center justify-between gap-2">
+                  <span title={f.name} className="truncate min-w-0">
+                    {display}
+                  </span>
+                  <span className="tabular-nums shrink-0">{f.tokens} tok</span>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

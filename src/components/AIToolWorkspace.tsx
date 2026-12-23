@@ -16,9 +16,12 @@ import type {
   ChatMessage,
   ContextBreakdown,
   GitCommitSuggestion,
+  InstructionDefaults,
+  ProjectContextFileEntry,
   SavedRunRecord,
-  StageFileEntry,
 } from '../shared/types';
+import { ContextFilesPicker } from './ContextFilesPicker';
+import { InstructionsPanel } from './InstructionsPanel';
 import {
   formatTelemetrySummary,
   GenerationStatusBar,
@@ -48,8 +51,12 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   onRunMutated,
   onOpenParentStage,
 }) => {
-  const [stageFiles, setStageFiles] = useState<StageFileEntry[]>([]);
+  const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
+  const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
+  const [baseInstruction, setBaseInstruction] = useState('');
+  const [taskInstruction, setTaskInstruction] = useState('');
+  const [savingInstructionOverride, setSavingInstructionOverride] = useState(false);
   const [runs, setRuns] = useState<SavedRunRecord[]>([]);
   const [activeRun, setActiveRun] = useState<SavedRunRecord | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -70,20 +77,46 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const refreshContextFiles = async () => {
+    try {
+      const res = await api.listContextFiles(projectName);
+      setProjectContextFiles(res.files);
+      return res.files;
+    } catch {
+      return projectContextFiles;
+    }
+  };
+
   const loadInitialData = async () => {
     try {
-      const [filesRes, runsRes] = await Promise.all([
-        api.listStageFiles(projectName, stagePath),
+      const [filesRes, runsRes, instRes] = await Promise.all([
+        api.listContextFiles(projectName),
         api.listRuns(projectName, stagePath, toolId, prefix),
+        api
+          .getInstructions(projectName, stagePath, toolId, prefix, { interactiveMode })
+          .catch(() => null),
       ]);
-      const readableFiles = filesRes.files.filter((f) => !f.name.startsWith('Ov_'));
-      setStageFiles(readableFiles);
-      setSelectedContextFiles(readableFiles.slice(0, 3).map((f) => f.name));
+      setProjectContextFiles(filesRes.files);
+      const currentStageFiles = filesRes.files.filter(
+        (f) => f.sourceType === 'stage-file' && f.stagePath === stagePath
+      );
+      setSelectedContextFiles(currentStageFiles.slice(0, 3).map((f) => f.relativePath));
+      if (instRes?.instructions) {
+        setInstructionDefaults(instRes.instructions);
+        setBaseInstruction(instRes.instructions.baseInstruction);
+        setTaskInstruction(instRes.instructions.taskInstruction);
+      }
       setRuns(runsRes.runs);
       if (runsRes.runs.length > 0 && !activeRun) {
         const latest = runsRes.runs[0];
         setActiveRun(latest);
         setManualDraft(latest.output);
+        if (latest.systemInstruction !== undefined) {
+          setBaseInstruction(latest.systemInstruction);
+        }
+        if (latest.taskInstruction !== undefined) {
+          setTaskInstruction(latest.taskInstruction);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -115,7 +148,11 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         stagePath,
         selectedContextFiles,
         activePromptText,
-        history
+        history,
+        {
+          systemInstruction: baseInstruction,
+          taskInstruction,
+        }
       )
       .then((res) => {
         if (!cancelled) onContextBreakdownChange(res.breakdown);
@@ -135,14 +172,10 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     followUpInput,
     activeRun,
     interactiveMode,
+    baseInstruction,
+    taskInstruction,
     onContextBreakdownChange,
   ]);
-
-  const toggleContextFile = (fileName: string) => {
-    setSelectedContextFiles((prev) =>
-      prev.includes(fileName) ? prev.filter((f) => f !== fileName) : [...prev, fileName]
-    );
-  };
 
   useEffect(() => {
     return () => {
@@ -203,6 +236,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           history: opts.history,
           forceContinue: opts.forceContinue,
           runIndex: opts.existingRunIndex,
+          systemInstruction: baseInstruction,
+          taskInstruction,
         },
         (event) => {
           if (event.type === 'status') {
@@ -360,6 +395,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           prompt: '[Author-written output]',
           contextFiles: selectedContextFiles,
           history: [],
+          systemInstruction: baseInstruction,
+          taskInstruction,
         });
         const updated = await api.updateRunStatus(projectName, res.run.runIndex, {
           stagePath,
@@ -406,8 +443,38 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     setActiveRun(run);
     setManualDraft(run.output);
     setPrompt(run.prompt);
+    if (run.systemInstruction !== undefined) {
+      setBaseInstruction(run.systemInstruction);
+    } else if (instructionDefaults) {
+      setBaseInstruction(instructionDefaults.baseInstruction);
+    }
+    if (run.taskInstruction !== undefined) {
+      setTaskInstruction(run.taskInstruction);
+    } else if (instructionDefaults) {
+      setTaskInstruction(instructionDefaults.taskInstruction);
+    }
     setIsEditingManual(false);
     setError(null);
+  };
+
+  const handleSaveBaseAsStageOverride = async () => {
+    setSavingInstructionOverride(true);
+    setError(null);
+    try {
+      const res = await api.saveOverride(projectName, stagePath, stagePath, {
+        system_prompt: baseInstruction.trim(),
+      });
+      const instRes = await api.getInstructions(projectName, stagePath, toolId, prefix, {
+        interactiveMode,
+      });
+      setInstructionDefaults(instRes.instructions);
+      setBaseInstruction(instRes.instructions.baseInstruction);
+      await onRunMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingInstructionOverride(false);
+    }
   };
 
   return (
@@ -520,46 +587,31 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           </section>
         )}
 
-        {/* Stage Context Files Selector */}
-        <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Stage Context Files
-            </h3>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {selectedContextFiles.length} attached
-            </span>
-          </div>
-          {stageFiles.length === 0 ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              No files in this stage folder yet.
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {stageFiles.map((f) => {
-                const checked = selectedContextFiles.includes(f.name);
-                return (
-                  <label
-                    key={f.name}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-mono cursor-pointer transition-colors ${
-                      checked
-                        ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleContextFile(f.name)}
-                      className="rounded border-slate-300 dark:border-slate-700"
-                    />
-                    <span>{f.name}</span>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-        </section>
+        {/* Base System + Task Instructions */}
+        <InstructionsPanel
+          defaults={instructionDefaults}
+          baseInstruction={baseInstruction}
+          taskInstruction={taskInstruction}
+          onBaseChange={setBaseInstruction}
+          onTaskChange={setTaskInstruction}
+          onSaveBaseAsOverride={handleSaveBaseAsStageOverride}
+          savingOverride={savingInstructionOverride}
+          testId="ai-instructions-panel"
+        />
+
+        {/* Cross-Project Context Files Picker */}
+        <ContextFilesPicker
+          projectName={projectName}
+          stagePath={stagePath}
+          availableFiles={projectContextFiles}
+          selectedPaths={selectedContextFiles}
+          onChange={setSelectedContextFiles}
+          onFilesUploaded={async () => {
+            await refreshContextFiles();
+          }}
+          title="Context Files"
+          testId="ai-context-files-picker"
+        />
 
         {/* Initial Prompt Input */}
         <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">

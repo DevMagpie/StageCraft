@@ -21,8 +21,10 @@ import {
 import {
   createChildStage,
   createProject,
+  listProjectContextFiles,
   listStageFiles,
   listToolRuns,
+  readProjectContextFile,
   saveStageOverride,
   saveToolRun,
   updateToolRunStatus,
@@ -837,3 +839,166 @@ test('OllamaBackend.generateStream resets idle timeout during active streaming a
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('listProjectContextFiles and readProjectContextFile support cross-stage files and run outputs while blocking unsafe/excluded paths', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-context-'));
+  try {
+    await createProject(tmpDir, 'ContextBook', true);
+    const st0Path = 'St_0/0';
+    const st12Path = 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0';
+
+    // Save an override file and a dotfile inside St_0/0 — both must be excluded
+    await saveStageOverride(tmpDir, 'ContextBook', st0Path, { temperature: 0.4 });
+    await fs.writeFile(path.join(tmpDir, 'ContextBook', st0Path, '.secret.md'), 'hidden', 'utf8');
+
+    // Save an AI run output under St_12/0/To_single_shot_ai/0/output.md
+    const now = new Date().toISOString();
+    await saveToolRun(tmpDir, 'ContextBook', st12Path, 'single_shot_ai', 'To_', {
+      toolId: 'single_shot_ai',
+      prefix: 'To_',
+      status: 'accepted',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Draft note',
+      output: 'Run output context text.',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 5, completionTokens: 5, totalTokens: 10, maxContextTokens: 4096 },
+    });
+
+    const entries = await listProjectContextFiles(tmpDir, 'ContextBook');
+    const paths = entries.map((e) => e.relativePath);
+
+    assert.ok(paths.includes('outline.md'));
+    assert.ok(paths.includes('St_0/0/premise.md'));
+    const runOutputPath = `${st12Path}/To_single_shot_ai/0/output.md`;
+    const runEntry = entries.find((e) => e.relativePath === runOutputPath);
+    assert.ok(runEntry, 'Expected saved AI run output.md to be listed');
+    assert.equal(runEntry.sourceType, 'run-output');
+
+    assert.ok(!paths.some((p) => p.includes('authorship.yaml')));
+    assert.ok(!paths.some((p) => p.includes('Ov_settings.yaml')));
+    assert.ok(!paths.some((p) => p.includes('meta.yaml')));
+    assert.ok(!paths.some((p) => p.includes('.secret.md')));
+    assert.ok(!paths.some((p) => p.includes('.git')));
+
+    // Flat filename in current stage still resolves
+    const flat = await readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'premise.md');
+    assert.equal(flat.name, 'premise.md');
+    assert.ok(flat.content.includes('Maren Solis'));
+
+    // Cross-stage POSIX path resolves from any stage
+    const cross = await readProjectContextFile(tmpDir, 'ContextBook', st12Path, 'St_0/0/premise.md');
+    assert.equal(cross.name, 'St_0/0/premise.md');
+    assert.ok(cross.content.includes('Port Veridian'));
+
+    // Reject traversal, backslashes, leading slashes, excluded overrides, and sidecar
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, '../outline.md')
+    );
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'St_0\\0\\premise.md')
+    );
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, '/etc/passwd')
+    );
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'Ov_settings.yaml')
+    );
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'St_0/0/Ov_settings.yaml')
+    );
+    await assert.rejects(() =>
+      readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'authorship.yaml')
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('instruction helpers resolve defaults per AI tool, compose Base + Task in order, and validate overrides', async () => {
+  const {
+    buildInstructionDefaults,
+    composeSystemInstructions,
+    MAX_INSTRUCTION_CHARS,
+    validateInstructionOverride,
+  } = await import('./instructions');
+  const { DEFAULT_REGISTRY } = await import('./registry');
+
+  const fakeSettings = {
+    stagePath: 'St_0/0',
+    ancestorScopes: [],
+    values: {
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      temperature: 0.7,
+      num_ctx: 4096,
+      max_tokens: 1024,
+      keep_alive: '5m',
+      system_prompt: 'You are a careful co-author.',
+    },
+    provenance: {
+      system_prompt: {
+        value: 'You are a careful co-author.',
+        sourcePath: '',
+        sourceLabel: 'Global: backends.yaml',
+        isOverride: false,
+        sourceLayer: 'global' as const,
+      },
+    },
+  };
+
+  const singleShot = buildInstructionDefaults({
+    registry: DEFAULT_REGISTRY,
+    settings: fakeSettings,
+    toolId: 'single_shot_ai',
+    prefix: 'To_',
+  });
+  assert.equal(singleShot.baseInstruction, 'You are a careful co-author.');
+  assert.equal(singleShot.baseSourceLabel, 'Global: backends.yaml');
+  assert.match(singleShot.taskSourceLabel, /Single-Shot AI/);
+
+  const interactive = buildInstructionDefaults({
+    registry: DEFAULT_REGISTRY,
+    settings: fakeSettings,
+    toolId: 'interactive_notes_ai',
+    prefix: 'To_',
+    interactiveMode: true,
+  });
+  assert.match(interactive.taskInstruction, /follow-up questions/i);
+
+  const beatProse = buildInstructionDefaults({
+    registry: DEFAULT_REGISTRY,
+    settings: fakeSettings,
+    toolId: 'Sp_12_DraftBeat',
+    prefix: 'Sp_',
+    isBeatProse: true,
+  });
+  assert.match(beatProse.taskInstruction, /single assigned beat/i);
+
+  const stageStep = buildInstructionDefaults({
+    registry: DEFAULT_REGISTRY,
+    settings: fakeSettings,
+    toolId: 'Sp_DiagCheck',
+    prefix: 'Sp_',
+  });
+  assert.equal(stageStep.toolLabel, 'Diagnostic Prompt Test');
+  assert.match(stageStep.taskSourceLabel, /Step default:/);
+
+  const composed = composeSystemInstructions('Base rule.', 'Task rule.');
+  assert.equal(
+    composed,
+    'Base System Instructions:\nBase rule.\n\nTask Instructions:\nTask rule.'
+  );
+  assert.ok(composed.indexOf('Base System Instructions:') < composed.indexOf('Task Instructions:'));
+
+  assert.equal(validateInstructionOverride(undefined), undefined);
+  assert.equal(validateInstructionOverride('  trimmed  '), 'trimmed');
+  assert.throws(() => validateInstructionOverride(123));
+  assert.throws(() => validateInstructionOverride('x'.repeat(MAX_INSTRUCTION_CHARS + 1)));
+});
+
+

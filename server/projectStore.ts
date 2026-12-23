@@ -3,6 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import type {
   EffectiveSettings,
+  ProjectContextFileEntry,
   ProjectSummary,
   RegistryConfig,
   RunStatus,
@@ -479,6 +480,142 @@ export async function readStageFile(
   const filePath = assertPathInside(stageDir, path.join(stageDir, fileName));
   const content = await fs.readFile(filePath, 'utf8');
   return { fileName, content };
+}
+
+function isExcludedContextSegment(name: string): boolean {
+  return (
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    name.startsWith('.') ||
+    name === 'node_modules' ||
+    name === AUTHORSHIP_SIDECAR_FILE ||
+    name === 'meta.yaml' ||
+    name.startsWith('Ov_')
+  );
+}
+
+/**
+ * Lists all attachable files across the project (stage files and saved run outputs),
+ * skipping dotfiles, .git, Ov_* overrides, meta.yaml, authorship.yaml, and symlinks.
+ */
+export async function listProjectContextFiles(
+  projectsDir: string,
+  projectName: string
+): Promise<ProjectContextFileEntry[]> {
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const results: ProjectContextFileEntry[] = [];
+
+  async function walk(dir: string, relDir: string, insideRunFolder: boolean, ownerStagePath: string) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (isExcludedContextSegment(entry.name)) continue;
+
+      const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      const fullPath = assertPathInside(projectDir, path.join(dir, entry.name));
+
+      if (entry.isDirectory()) {
+        const isRunRoot = entry.name.startsWith('To_') || entry.name.startsWith('Sp_');
+        if (entry.name.startsWith('St_') && !insideRunFolder) {
+          // Stage folder: descend into iteration subdirs (St_X/0)
+          await walk(fullPath, relPath, false, ownerStagePath);
+        } else if (relDir.split('/').pop()?.startsWith('St_') && ITERATION_DIR_RE.test(entry.name) && !insideRunFolder) {
+          await walk(fullPath, relPath, false, relPath);
+        } else if (isRunRoot || insideRunFolder) {
+          await walk(fullPath, relPath, true, ownerStagePath);
+        } else {
+          await walk(fullPath, relPath, false, ownerStagePath);
+        }
+        continue;
+      }
+
+      if (!entry.isFile()) continue;
+
+      if (insideRunFolder) {
+        // Only surface primary text output files from run folders (skip internal metadata noise)
+        if (entry.name !== 'output.md') continue;
+      } else {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!['.md', '.txt', '.yaml', '.yml', '.json'].includes(ext)) continue;
+      }
+
+      const stat = await fs.stat(fullPath).catch(() => null);
+      if (!stat) continue;
+
+      results.push({
+        relativePath: relPath,
+        name: entry.name,
+        stagePath: ownerStagePath,
+        sourceType: insideRunFolder ? 'run-output' : 'stage-file',
+        sizeBytes: stat.size,
+        modifiedAt: stat.mtime.toISOString(),
+      });
+    }
+  }
+
+  await walk(projectDir, '', false, '');
+  return results.sort((a, b) => {
+    if (a.sourceType !== b.sourceType) return a.sourceType === 'stage-file' ? -1 : 1;
+    return a.relativePath.localeCompare(b.relativePath);
+  });
+}
+
+/**
+ * Safely reads a context file reference: either a flat filename within stagePath
+ * or a project-relative POSIX path (e.g. St_0/0/premise.md or .../output.md).
+ */
+export async function readProjectContextFile(
+  projectsDir: string,
+  projectName: string,
+  stagePath: string,
+  rawRef: string
+): Promise<{ name: string; content: string }> {
+  const ref = rawRef.trim();
+  if (!ref || ref.includes('\\') || ref.includes('..') || ref.startsWith('/')) {
+    throw new Error(`Invalid context file reference: ${rawRef}`);
+  }
+
+  const validName = validateProjectName(projectName);
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+
+  // Backwards-compatible flat filename resolved inside the current stage folder
+  if (!ref.includes('/')) {
+    const fileName = validateFileName(ref);
+    if (isExcludedContextSegment(fileName)) {
+      throw new Error(`File "${fileName}" cannot be attached as AI context.`);
+    }
+    const stageDir = resolveStageDirectory(projectDir, stagePath);
+    const fullPath = assertPathInside(stageDir, path.join(stageDir, fileName));
+    const lstat = await fs.lstat(fullPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error(`Invalid context file: ${fileName}`);
+    }
+    const content = await fs.readFile(fullPath, 'utf8');
+    return { name: fileName, content };
+  }
+
+  const segments = ref.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (isExcludedContextSegment(seg)) {
+      throw new Error(`Path "${ref}" cannot be attached as AI context.`);
+    }
+  }
+  const normalizedRel = segments.join('/');
+  const fullPath = assertPathInside(projectDir, path.join(projectDir, ...segments));
+  const lstat = await fs.lstat(fullPath);
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    throw new Error(`Invalid context file: ${normalizedRel}`);
+  }
+  const content = await fs.readFile(fullPath, 'utf8');
+  return { name: normalizedRel, content };
 }
 
 export async function writeStageFile(

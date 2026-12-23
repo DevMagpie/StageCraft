@@ -159,6 +159,15 @@ export interface StageFileEntry {
   authorship?: FileAuthorshipRecord;
 }
 
+export interface ProjectContextFileEntry {
+  relativePath: string;
+  name: string;
+  stagePath: string;
+  sourceType: 'stage-file' | 'run-output';
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
 export interface StageNode {
   id: string; // e.g. 'root' or 'St_0/0/St_1/0'
   stageId: string; // e.g. 'Root' or 'St_0'
@@ -282,6 +291,15 @@ export type GenerationStreamEvent =
       elapsedMs?: number;
     };
 
+export interface InstructionDefaults {
+  toolId: string;
+  toolLabel: string;
+  baseInstruction: string;
+  baseSourceLabel: string;
+  taskInstruction: string;
+  taskSourceLabel: string;
+}
+
 export interface ContextBreakdown {
   maxContextTokens: number;
   systemAndOverridesTokens: number;
@@ -331,6 +349,8 @@ export interface SavedRunRecord {
   stale?: boolean;
   staleReason?: string;
   contextFiles: string[];
+  systemInstruction?: string;
+  taskInstruction?: string;
   messages: ChatMessage[];
   tokenUsage: {
     promptTokens: number;

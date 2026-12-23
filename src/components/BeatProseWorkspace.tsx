@@ -20,8 +20,12 @@ import type {
   ContextBreakdown,
   DownstreamChangeMode,
   GitCommitSuggestion,
+  InstructionDefaults,
+  ProjectContextFileEntry,
   SavedRunRecord,
 } from '../shared/types';
+import { ContextFilesPicker } from './ContextFilesPicker';
+import { InstructionsPanel } from './InstructionsPanel';
 import {
   formatTelemetrySummary,
   GenerationStatusBar,
@@ -97,6 +101,12 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
   const [assembling, setAssembling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
+  const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
+  const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
+  const [baseInstruction, setBaseInstruction] = useState('');
+  const [taskInstruction, setTaskInstruction] = useState('');
+  const [savingInstructionOverride, setSavingInstructionOverride] = useState(false);
 
   const [selectedRunByBeat, setSelectedRunByBeat] = useState<Record<number, number | null>>({});
   const [promptByBeat, setPromptByBeat] = useState<Record<number, string>>({});
@@ -126,12 +136,33 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const refreshContextFiles = async () => {
+    try {
+      const filesRes = await api.listContextFiles(projectName);
+      setProjectContextFiles(filesRes.files);
+    } catch {
+      // Non-fatal: beats workspace still functions with automatic beat spec + previous beat tail
+    }
+  };
+
   const loadBeats = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getBeats(projectName, stagePath);
+      const [res, filesRes, instRes] = await Promise.all([
+        api.getBeats(projectName, stagePath),
+        api.listContextFiles(projectName).catch(() => ({ files: [] as ProjectContextFileEntry[] })),
+        api
+          .getInstructions(projectName, stagePath, 'Sp_12_DraftBeat', 'Sp_', { isBeatProse: true })
+          .catch(() => null),
+      ]);
       setState(res.state);
+      setProjectContextFiles(filesRes.files);
+      if (instRes?.instructions) {
+        setInstructionDefaults(instRes.instructions);
+        setBaseInstruction(instRes.instructions.baseInstruction);
+        setTaskInstruction(instRes.instructions.taskInstruction);
+      }
       setSelectedRunByBeat((prev) => {
         const next: Record<number, number | null> = { ...prev };
         for (const slot of res.state.beats) {
@@ -159,6 +190,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     setShowAssembledPanel(false);
     setDownstreamModalBeat(null);
     setPartialBeatTimeout(null);
+    setSelectedContextFiles([]);
     loadBeats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectName, stagePath]);
@@ -176,7 +208,10 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       customPrompt ||
       `Beat ${focusedSlot.beat.index} (${focusedSlot.beat.title}): ${focusedSlot.beat.intent}`;
     api
-      .estimateContext(projectName, stagePath, [], promptText, [])
+      .estimateContext(projectName, stagePath, selectedContextFiles, promptText, [], {
+        systemInstruction: baseInstruction,
+        taskInstruction,
+      })
       .then((res) => {
         if (!cancelled) onContextBreakdownChange(res.breakdown);
       })
@@ -186,7 +221,16 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [projectName, stagePath, focusedSlot, promptByBeat, onContextBreakdownChange]);
+  }, [
+    projectName,
+    stagePath,
+    focusedSlot,
+    promptByBeat,
+    selectedContextFiles,
+    baseInstruction,
+    taskInstruction,
+    onContextBreakdownChange,
+  ]);
 
   const getDisplayedRun = (slot: BeatSlotState): SavedRunRecord | null => {
     const selectedIdx = selectedRunByBeat[slot.beat.index];
@@ -252,6 +296,9 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       {
         stagePath,
         prompt: promptByBeat[beatIndex]?.trim() || undefined,
+        contextFiles: selectedContextFiles,
+        systemInstruction: baseInstruction,
+        taskInstruction,
       },
       (event) => {
         if (event.type === 'status') {
@@ -518,6 +565,30 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     setActiveBeatFocus(slot.beat.index);
   };
 
+  const handleSaveBaseAsStageOverride = async () => {
+    setSavingInstructionOverride(true);
+    setError(null);
+    try {
+      const res = await api.saveOverride(projectName, stagePath, stagePath, {
+        system_prompt: baseInstruction.trim(),
+      });
+      const instRes = await api.getInstructions(
+        projectName,
+        stagePath,
+        'Sp_12_DraftBeat',
+        'Sp_',
+        { isBeatProse: true }
+      );
+      setInstructionDefaults(instRes.instructions);
+      setBaseInstruction(instRes.instructions.baseInstruction);
+      await onMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingInstructionOverride(false);
+    }
+  };
+
   const acceptedCount =
     state?.beats.filter((b) => b.status === 'accepted' || b.status === 'manual').length ?? 0;
   const totalBeats = state?.beats.length ?? 0;
@@ -680,6 +751,31 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
             </div>
           </section>
         )}
+
+        {/* Base System + Task Instructions */}
+        <InstructionsPanel
+          defaults={instructionDefaults}
+          baseInstruction={baseInstruction}
+          taskInstruction={taskInstruction}
+          onBaseChange={setBaseInstruction}
+          onTaskChange={setTaskInstruction}
+          onSaveBaseAsOverride={handleSaveBaseAsStageOverride}
+          savingOverride={savingInstructionOverride}
+          testId="beat-instructions-panel"
+        />
+
+        {/* Extra Cross-Project Context Files */}
+        <ContextFilesPicker
+          projectName={projectName}
+          stagePath={stagePath}
+          availableFiles={projectContextFiles}
+          selectedPaths={selectedContextFiles}
+          onChange={setSelectedContextFiles}
+          onFilesUploaded={refreshContextFiles}
+          title="Extra Context Files"
+          autoNote="Current beat spec and the tail of the previous active beat are always attached automatically."
+          testId="beat-context-files-picker"
+        />
 
         {loading && !state ? (
           <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">

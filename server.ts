@@ -26,6 +26,12 @@ import {
   syncProjectAuthorship,
 } from './server/authorship.ts';
 import { calculateContextBreakdown } from './server/contextBudget.ts';
+import {
+  buildInstructionDefaults,
+  composeSystemInstructions,
+  resolveDefaultTaskInstruction,
+  validateInstructionOverride,
+} from './server/instructions.ts';
 import { commitProjectChanges, getUncommittedCount, hasGitRepo } from './server/gitService.ts';
 import { assertPathInside, validateProjectName } from './server/pathSafety.ts';
 import {
@@ -36,9 +42,11 @@ import {
   dismissRunUpwardWarning,
   ensureStarterProject,
   getStageEffectiveSettings,
+  listProjectContextFiles,
   listProjects,
   listStageFiles,
   listToolRuns,
+  readProjectContextFile,
   readStageFile,
   saveStageOverride,
   saveToolRun,
@@ -91,6 +99,29 @@ function getErrorStatus(err: unknown): number {
   if (msg.includes('already exists')) return 409;
   if (msg.includes('ENOENT')) return 404;
   return 500;
+}
+
+async function loadContextFiles(
+  projectName: string,
+  stagePath: string,
+  refs: unknown
+): Promise<Array<{ name: string; content: string }>> {
+  if (!Array.isArray(refs) || refs.length === 0) return [];
+  const seen = new Set<string>();
+  const loaded: Array<{ name: string; content: string }> = [];
+  for (const raw of refs) {
+    if (typeof raw !== 'string') continue;
+    const key = raw.trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const f = await readProjectContextFile(PROJECTS_DIR, projectName, stagePath, key);
+      loaded.push(f);
+    } catch {
+      // Skip missing or disallowed file references
+    }
+  }
+  return loaded;
 }
 
 function sendError(res: express.Response, err: unknown) {
@@ -304,6 +335,15 @@ async function createApp() {
     }
   });
 
+  app.get('/api/projects/:name/context-files', async (req, res) => {
+    try {
+      const files = await listProjectContextFiles(PROJECTS_DIR, req.params.name);
+      res.json({ files });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
   app.get('/api/projects/:name/file', async (req, res) => {
     try {
       const stagePath = String(req.query.stagePath ?? '');
@@ -424,16 +464,13 @@ async function createApp() {
     }
   });
 
-  app.post('/api/projects/:name/context-estimate', async (req, res) => {
+  app.get('/api/projects/:name/instructions', async (req, res) => {
     try {
-      const stagePath = String(req.body?.stagePath ?? '');
-      const contextFiles = Array.isArray(req.body?.contextFiles)
-        ? (req.body.contextFiles as string[])
-        : [];
-      const prompt = String(req.body?.prompt ?? '');
-      const history = Array.isArray(req.body?.history)
-        ? (req.body.history as ChatMessage[])
-        : [];
+      const stagePath = String(req.query.stagePath ?? '');
+      const toolId = String(req.query.toolId ?? 'single_shot_ai');
+      const prefix: 'To_' | 'Sp_' = req.query.prefix === 'Sp_' ? 'Sp_' : 'To_';
+      const interactiveMode = req.query.interactiveMode === 'true';
+      const isBeatProse = req.query.isBeatProse === 'true';
 
       const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
@@ -447,19 +484,56 @@ async function createApp() {
         backendDefaultModels
       );
 
-      const loadedFiles: Array<{ name: string; content: string }> = [];
-      for (const fileName of contextFiles) {
-        try {
-          const f = await readStageFile(PROJECTS_DIR, req.params.name, stagePath, fileName);
-          loadedFiles.push({ name: f.fileName, content: f.content });
-        } catch {
-          // Ignore missing file during draft selection
-        }
-      }
+      const instructions = buildInstructionDefaults({
+        registry: registryConfig,
+        settings,
+        toolId,
+        prefix,
+        interactiveMode,
+        isBeatProse,
+      });
+      res.json({ instructions });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/context-estimate', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const contextFiles = Array.isArray(req.body?.contextFiles)
+        ? (req.body.contextFiles as string[])
+        : [];
+      const prompt = String(req.body?.prompt ?? '');
+      const history = Array.isArray(req.body?.history)
+        ? (req.body.history as ChatMessage[])
+        : [];
+      const baseOverride = validateInstructionOverride(req.body?.systemInstruction);
+      const taskOverride = validateInstructionOverride(req.body?.taskInstruction);
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
+      const settings = await getStageEffectiveSettings(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        globalDefaults,
+        registryConfig,
+        backendDefaultModels
+      );
+
+      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
+      const effectiveBaseInstruction =
+        baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
+      const composedSystemPrompt = composeSystemInstructions(
+        effectiveBaseInstruction,
+        taskOverride
+      );
 
       const breakdown = calculateContextBreakdown({
         maxContextTokens: Number(settings.values.num_ctx) || 4096,
-        systemPrompt: String(settings.values.system_prompt || ''),
+        systemPrompt: composedSystemPrompt,
         selectedFiles: loadedFiles,
         prompt,
         historyMessages: history,
@@ -537,22 +611,29 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles: Array<{ name: string; content: string }> = [];
-      for (const fileName of contextFiles) {
-        try {
-          const f = await readStageFile(PROJECTS_DIR, req.params.name, stagePath, fileName);
-          loadedFiles.push({ name: f.fileName, content: f.content });
-        } catch {
-          // Skip missing file
-        }
-      }
+      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
 
       const effectiveModel =
         String(settings.values.model || '') || backend.defaultModel;
+      const baseOverride = validateInstructionOverride(req.body?.systemInstruction);
+      const taskOverride = validateInstructionOverride(req.body?.taskInstruction);
+      const defaultTask = resolveDefaultTaskInstruction({
+        registry: registryConfig,
+        toolId,
+        prefix,
+      });
+      const effectiveBaseInstruction =
+        baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
+      const effectiveTaskInstruction =
+        taskOverride !== undefined ? taskOverride : defaultTask.taskInstruction;
+      const composedSystemPrompt = composeSystemInstructions(
+        effectiveBaseInstruction,
+        effectiveTaskInstruction
+      );
 
       const result = await backend.generate({
         model: effectiveModel,
-        systemPrompt: String(settings.values.system_prompt || ''),
+        systemPrompt: composedSystemPrompt,
         contextFiles: loadedFiles,
         prompt: prompt || 'Continue and expand the previous response.',
         history,
@@ -610,6 +691,8 @@ async function createApp() {
           warningReason: result.warningReason,
           upwardWarning,
           contextFiles,
+          systemInstruction: effectiveBaseInstruction,
+          taskInstruction: effectiveTaskInstruction,
           messages: updatedMessages,
           tokenUsage: result.tokenUsage,
           telemetry: result.telemetry,
@@ -690,18 +773,25 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles: Array<{ name: string; content: string }> = [];
-      for (const fileName of contextFiles) {
-        try {
-          const f = await readStageFile(PROJECTS_DIR, req.params.name, stagePath, fileName);
-          loadedFiles.push({ name: f.fileName, content: f.content });
-        } catch {
-          // Skip missing file
-        }
-      }
+      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
 
       const effectiveModel =
         String(settings.values.model || '') || backend.defaultModel;
+      const baseOverride = validateInstructionOverride(req.body?.systemInstruction);
+      const taskOverride = validateInstructionOverride(req.body?.taskInstruction);
+      const defaultTask = resolveDefaultTaskInstruction({
+        registry: registryConfig,
+        toolId,
+        prefix,
+      });
+      const effectiveBaseInstruction =
+        baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
+      const effectiveTaskInstruction =
+        taskOverride !== undefined ? taskOverride : defaultTask.taskInstruction;
+      const composedSystemPrompt = composeSystemInstructions(
+        effectiveBaseInstruction,
+        effectiveTaskInstruction
+      );
 
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -711,7 +801,7 @@ async function createApp() {
       const result = await backend.generateStream(
         {
           model: effectiveModel,
-          systemPrompt: String(settings.values.system_prompt || ''),
+          systemPrompt: composedSystemPrompt,
           contextFiles: loadedFiles,
           prompt: prompt || 'Continue and expand the previous response.',
           history,
@@ -772,6 +862,8 @@ async function createApp() {
           warningReason: result.warningReason,
           upwardWarning,
           contextFiles,
+          systemInstruction: effectiveBaseInstruction,
+          taskInstruction: effectiveTaskInstruction,
           messages: updatedMessages,
           tokenUsage: result.tokenUsage,
           telemetry: result.telemetry,
@@ -939,15 +1031,37 @@ async function createApp() {
           content: prevSlot.activeRun.output.slice(-600),
         });
       }
+      const extraFiles = await loadContextFiles(
+        req.params.name,
+        stagePath,
+        req.body?.contextFiles
+      );
+      contextFiles.push(...extraFiles);
 
       const effectivePrompt =
         customPrompt ||
         `Draft prose for Beat ${slot.beat.index} ("${slot.beat.title}"): ${slot.beat.intent}`;
       const effectiveModel = String(settings.values.model || '') || backend.defaultModel;
+      const baseOverride = validateInstructionOverride(req.body?.systemInstruction);
+      const taskOverride = validateInstructionOverride(req.body?.taskInstruction);
+      const defaultTask = resolveDefaultTaskInstruction({
+        registry: registryConfig,
+        toolId: 'Sp_12_DraftBeat',
+        prefix: 'Sp_',
+        isBeatProse: true,
+      });
+      const effectiveBaseInstruction =
+        baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
+      const effectiveTaskInstruction =
+        taskOverride !== undefined ? taskOverride : defaultTask.taskInstruction;
+      const composedSystemPrompt = composeSystemInstructions(
+        effectiveBaseInstruction,
+        effectiveTaskInstruction
+      );
 
       const result = await backend.generate({
         model: effectiveModel,
-        systemPrompt: String(settings.values.system_prompt || ''),
+        systemPrompt: composedSystemPrompt,
         contextFiles,
         prompt: effectivePrompt,
         history: [],
@@ -987,6 +1101,8 @@ async function createApp() {
         warningReason: result.warningReason,
         upwardWarning,
         contextFiles: contextFiles.map((f) => f.name),
+        systemInstruction: effectiveBaseInstruction,
+        taskInstruction: effectiveTaskInstruction,
         messages: [],
         tokenUsage: result.tokenUsage,
         telemetry: result.telemetry,
@@ -1060,11 +1176,33 @@ async function createApp() {
           content: prevSlot.activeRun.output.slice(-600),
         });
       }
+      const extraFiles = await loadContextFiles(
+        req.params.name,
+        stagePath,
+        req.body?.contextFiles
+      );
+      contextFiles.push(...extraFiles);
 
       const effectivePrompt =
         customPrompt ||
         `Draft prose for Beat ${slot.beat.index} ("${slot.beat.title}"): ${slot.beat.intent}`;
       const effectiveModel = String(settings.values.model || '') || backend.defaultModel;
+      const baseOverride = validateInstructionOverride(req.body?.systemInstruction);
+      const taskOverride = validateInstructionOverride(req.body?.taskInstruction);
+      const defaultTask = resolveDefaultTaskInstruction({
+        registry: registryConfig,
+        toolId: 'Sp_12_DraftBeat',
+        prefix: 'Sp_',
+        isBeatProse: true,
+      });
+      const effectiveBaseInstruction =
+        baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
+      const effectiveTaskInstruction =
+        taskOverride !== undefined ? taskOverride : defaultTask.taskInstruction;
+      const composedSystemPrompt = composeSystemInstructions(
+        effectiveBaseInstruction,
+        effectiveTaskInstruction
+      );
 
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1074,7 +1212,7 @@ async function createApp() {
       const result = await backend.generateStream(
         {
           model: effectiveModel,
-          systemPrompt: String(settings.values.system_prompt || ''),
+          systemPrompt: composedSystemPrompt,
           contextFiles,
           prompt: effectivePrompt,
           history: [],
@@ -1117,6 +1255,8 @@ async function createApp() {
         warningReason: result.warningReason,
         upwardWarning,
         contextFiles: contextFiles.map((f) => f.name),
+        systemInstruction: effectiveBaseInstruction,
+        taskInstruction: effectiveTaskInstruction,
         messages: [],
         tokenUsage: result.tokenUsage,
         telemetry: result.telemetry,

@@ -7,7 +7,9 @@ import type {
   EffectiveSettings,
   GenerationStreamEvent,
   GitCommitSuggestion,
+  InstructionDefaults,
   ProjectAuthorshipManifest,
+  ProjectContextFileEntry,
   ProjectSummary,
   ProjectWorkspaceState,
   RunStatus,
@@ -164,6 +166,11 @@ export const api = {
       )}`
     ),
 
+  listContextFiles: (projectName: string) =>
+    requestJson<{ files: ProjectContextFileEntry[] }>(
+      `/api/projects/${encodeURIComponent(projectName)}/context-files`
+    ),
+
   readStageFile: (projectName: string, stagePath: string, fileName: string) =>
     requestJson<{ fileName: string; content: string }>(
       `/api/projects/${encodeURIComponent(projectName)}/file?stagePath=${encodeURIComponent(
@@ -216,18 +223,41 @@ export const api = {
       body: JSON.stringify({ scopePath, targetStagePath, updates }),
     }),
 
+  getInstructions: (
+    projectName: string,
+    stagePath: string,
+    toolId: string,
+    prefix: 'To_' | 'Sp_' = 'To_',
+    options?: { interactiveMode?: boolean; isBeatProse?: boolean }
+  ) =>
+    requestJson<{ instructions: InstructionDefaults }>(
+      `/api/projects/${encodeURIComponent(projectName)}/instructions?stagePath=${encodeURIComponent(
+        stagePath
+      )}&toolId=${encodeURIComponent(toolId)}&prefix=${encodeURIComponent(prefix)}${
+        options?.interactiveMode ? '&interactiveMode=true' : ''
+      }${options?.isBeatProse ? '&isBeatProse=true' : ''}`
+    ),
+
   estimateContext: (
     projectName: string,
     stagePath: string,
     contextFiles: string[],
     prompt: string,
-    history: ChatMessage[]
+    history: ChatMessage[],
+    instructions?: { systemInstruction?: string; taskInstruction?: string }
   ) =>
     requestJson<{ breakdown: ContextBreakdown }>(
       `/api/projects/${encodeURIComponent(projectName)}/context-estimate`,
       {
         method: 'POST',
-        body: JSON.stringify({ stagePath, contextFiles, prompt, history }),
+        body: JSON.stringify({
+          stagePath,
+          contextFiles,
+          prompt,
+          history,
+          systemInstruction: instructions?.systemInstruction,
+          taskInstruction: instructions?.taskInstruction,
+        }),
       }
     ),
 
@@ -254,6 +284,8 @@ export const api = {
       history: ChatMessage[];
       forceContinue?: boolean;
       runIndex?: number;
+      systemInstruction?: string;
+      taskInstruction?: string;
     }
   ) =>
     requestJson<{ run: SavedRunRecord; commitSuggestion: GitCommitSuggestion }>(
@@ -275,6 +307,8 @@ export const api = {
       history: ChatMessage[];
       forceContinue?: boolean;
       runIndex?: number;
+      systemInstruction?: string;
+      taskInstruction?: string;
     },
     onEvent: (event: GenerationStreamEvent) => void,
     signal?: AbortSignal
@@ -332,7 +366,14 @@ export const api = {
   runBeat: (
     projectName: string,
     beatIndex: number,
-    payload: { stagePath: string; prompt?: string; forceContinue?: boolean }
+    payload: {
+      stagePath: string;
+      prompt?: string;
+      forceContinue?: boolean;
+      contextFiles?: string[];
+      systemInstruction?: string;
+      taskInstruction?: string;
+    }
   ) =>
     requestJson<{
       run: SavedRunRecord;
@@ -349,7 +390,14 @@ export const api = {
   streamBeatRun: (
     projectName: string,
     beatIndex: number,
-    payload: { stagePath: string; prompt?: string; forceContinue?: boolean },
+    payload: {
+      stagePath: string;
+      prompt?: string;
+      forceContinue?: boolean;
+      contextFiles?: string[];
+      systemInstruction?: string;
+      taskInstruction?: string;
+    },
     onEvent: (event: GenerationStreamEvent) => void,
     signal?: AbortSignal
   ) =>
