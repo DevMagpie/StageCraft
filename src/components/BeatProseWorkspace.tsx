@@ -22,6 +22,11 @@ import type {
   GitCommitSuggestion,
   SavedRunRecord,
 } from '../shared/types';
+import {
+  formatTelemetrySummary,
+  GenerationStatusBar,
+  type LiveStreamState,
+} from './GenerationStatusBar';
 
 interface BeatProseWorkspaceProps {
   projectName: string;
@@ -102,6 +107,11 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
   const [downstreamModalBeat, setDownstreamModalBeat] = useState<number | null>(null);
   const [applyingDownstream, setApplyingDownstream] = useState(false);
   const [activeBeatFocus, setActiveBeatFocus] = useState<number>(0);
+  const [liveBeatStream, setLiveBeatStream] = useState<{
+    beatIndex: number;
+    state: LiveStreamState;
+  } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const scrollToTop = () => {
@@ -183,24 +193,127 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     return state.beats.some((s) => s.beat.index > beatIndex && s.activeRun !== null);
   };
 
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleStopStream = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setBusyBeatIndex(null);
+    setLiveBeatStream(null);
+  };
+
+  const executeBeatStream = async (beatIndex: number) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLiveBeatStream({
+      beatIndex,
+      state: {
+        phase: 'checking',
+        message: 'Checking model status...',
+        text: '',
+        tokens: 0,
+        tokensPerSecond: 0,
+        elapsedMs: 0,
+      },
+    });
+
+    let completedRun: SavedRunRecord | null = null;
+    let completedState: BeatWorkspaceState | null = null;
+    let completedCommit: GitCommitSuggestion | null = null;
+    let streamError: string | null = null;
+
+    await api.streamBeatRun(
+      projectName,
+      beatIndex,
+      {
+        stagePath,
+        prompt: promptByBeat[beatIndex]?.trim() || undefined,
+      },
+      (event) => {
+        if (event.type === 'status') {
+          setLiveBeatStream((prev) => ({
+            beatIndex,
+            state: {
+              phase: event.phase,
+              message: event.message,
+              model: event.model,
+              previousModel: event.previousModel,
+              text: prev?.beatIndex === beatIndex ? prev.state.text : '',
+              tokens: prev?.beatIndex === beatIndex ? prev.state.tokens : 0,
+              tokensPerSecond:
+                prev?.beatIndex === beatIndex ? prev.state.tokensPerSecond : 0,
+              elapsedMs: event.elapsedMs,
+              loadDurationMs:
+                prev?.beatIndex === beatIndex ? prev.state.loadDurationMs : undefined,
+            },
+          }));
+        } else if (event.type === 'chunk') {
+          setLiveBeatStream({
+            beatIndex,
+            state: {
+              phase: 'generating',
+              message: `Drafting Beat ${beatIndex}...`,
+              text: event.text,
+              tokens: event.tokens,
+              tokensPerSecond: event.tokensPerSecond,
+              elapsedMs: event.elapsedMs,
+              loadDurationMs: event.loadDurationMs,
+            },
+          });
+        } else if (event.type === 'done') {
+          completedRun = event.run;
+          completedState = event.state ?? null;
+          completedCommit = event.commitSuggestion;
+        } else if (event.type === 'error') {
+          streamError = event.error;
+        }
+      },
+      controller.signal
+    );
+
+    if (abortRef.current === controller) {
+      abortRef.current = null;
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+
+    if (!completedRun || !completedState) {
+      return null;
+    }
+
+    return {
+      run: completedRun as SavedRunRecord,
+      state: completedState as BeatWorkspaceState,
+      commitSuggestion: completedCommit as GitCommitSuggestion | null,
+    };
+  };
+
   const handleDraftBeat = async (beatIndex: number) => {
     setBusyBeatIndex(beatIndex);
     setActiveBeatFocus(beatIndex);
     setError(null);
     setNotice(null);
     try {
-      const res = await api.runBeat(projectName, beatIndex, {
-        stagePath,
-        prompt: promptByBeat[beatIndex]?.trim() || undefined,
-      });
+      const res = await executeBeatStream(beatIndex);
+      if (!res) return;
       setState(res.state);
       setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
       setEditingBeatIndex(null);
       await onMutated(res.commitSuggestion);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyBeatIndex(null);
+      setLiveBeatStream(null);
     }
   };
 
@@ -215,10 +328,8 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
         stagePath,
         status: 'rejected',
       });
-      const res = await api.runBeat(projectName, beatIndex, {
-        stagePath,
-        prompt: promptByBeat[beatIndex]?.trim() || undefined,
-      });
+      const res = await executeBeatStream(beatIndex);
+      if (!res) return;
       setState(res.state);
       setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
       setNotice(
@@ -226,9 +337,11 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       );
       await onMutated(res.commitSuggestion);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyBeatIndex(null);
+      setLiveBeatStream(null);
     }
   };
 
@@ -605,6 +718,22 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
                           </span>
                         </>
                       ) : null}
+                      {(() => {
+                        const telemetryText = formatTelemetrySummary(displayedRun?.telemetry);
+                        return telemetryText ? (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                              ·
+                            </span>
+                            <span
+                              data-testid={`beat-telemetry-${idx}`}
+                              className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums"
+                            >
+                              {telemetryText}
+                            </span>
+                          </>
+                        ) : null;
+                      })()}
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
                       {slot.beat.intent}
@@ -675,6 +804,15 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
                     className="flex-1 min-w-[220px] rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
+
+                {/* Live Model Load/Swap Notice & Streaming Tokens/Sec */}
+                {liveBeatStream && liveBeatStream.beatIndex === idx && (
+                  <GenerationStatusBar
+                    stream={liveBeatStream.state}
+                    onStop={handleStopStream}
+                    testId={`beat-generation-status-${idx}`}
+                  />
+                )}
 
                 {/* Prose Output or Manual Editor */}
                 {isEditing ? (

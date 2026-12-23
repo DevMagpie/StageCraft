@@ -1,0 +1,30 @@
+# Stagecraft System Backends Configuration
+# Stored in the projects folder so system-wide settings stay outside distribution.
+# Uncomment the ollama section below to enable a remote/LAN Ollama instance.
+
+active_backend: lorem_ipsum
+
+defaults:
+  temperature: 0.7
+  num_ctx: 4096
+  max_tokens: 1024
+  system_prompt: >
+    You are a thoughtful collaborative writing partner. Respect the author's
+    outline, world-building notes, and stage instructions. If essential details
+    are missing, begin your response with "WARNING: " explaining what
+    information is needed.
+  keep_alive: 5m
+
+backends:
+  lorem_ipsum:
+    type: lorem_ipsum
+    label: "Lorem Ipsum (Testing Backend)"
+    enabled: true
+    default_model: "lorem-editorial-v1"
+  # ollama:
+  #   type: ollama
+  #   label: "Local Network Ollama"
+  #   enabled: true
+  #   endpoint: "http://192.168.1.50:11434"
+  #   default_model: "llama3.1:8b"
+  #   timeout_ms: 15000

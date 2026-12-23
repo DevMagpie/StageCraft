@@ -72,6 +72,7 @@ export interface SettingValueMap {
   temperature?: number;
   num_ctx?: number;
   max_tokens?: number;
+  keep_alive?: string | number;
   system_prompt?: string;
   [key: string]: string | number | boolean | undefined;
 }
@@ -91,6 +92,7 @@ export interface EffectiveSettings {
     temperature: number;
     num_ctx: number;
     max_tokens: number;
+    keep_alive: string;
     system_prompt: string;
     [key: string]: string | number | boolean;
   };
@@ -151,8 +153,18 @@ export interface BackendModelInfo {
   details?: string;
 }
 
+export interface LoadedModelInfo {
+  name: string;
+  sizeBytes: number;
+  sizeVramBytes: number;
+  gpuPercent: number;
+  expiresAt?: string;
+  details?: string;
+}
+
 export interface BackendStatusSummary {
   activeBackendId: string;
+  defaultKeepAlive: string;
   backends: Array<{
     id: string;
     label: string;
@@ -162,10 +174,59 @@ export interface BackendStatusSummary {
     reachable: boolean;
     endpoint?: string;
     defaultModel: string;
+    defaultKeepAlive: string;
     availableModels: BackendModelInfo[];
+    runningModels: LoadedModelInfo[];
     error?: string;
   }>;
 }
+
+export interface GenerationTelemetry {
+  tokensPerSecond?: number;
+  promptTokensPerSecond?: number;
+  loadDurationMs?: number;
+  promptEvalDurationMs?: number;
+  evalDurationMs?: number;
+  totalDurationMs?: number;
+}
+
+export type GenerationStreamPhase =
+  | 'checking'
+  | 'loading'
+  | 'swapping'
+  | 'prompt_eval'
+  | 'generating'
+  | 'done'
+  | 'error';
+
+export type GenerationStreamEvent =
+  | {
+      type: 'status';
+      phase: GenerationStreamPhase;
+      message: string;
+      model: string;
+      previousModel?: string;
+      elapsedMs: number;
+    }
+  | {
+      type: 'chunk';
+      delta: string;
+      text: string;
+      tokens: number;
+      tokensPerSecond: number;
+      elapsedMs: number;
+      loadDurationMs?: number;
+    }
+  | {
+      type: 'done';
+      run: SavedRunRecord;
+      commitSuggestion: GitCommitSuggestion;
+      state?: BeatWorkspaceState;
+    }
+  | {
+      type: 'error';
+      error: string;
+    };
 
 export interface ContextBreakdown {
   maxContextTokens: number;
@@ -223,6 +284,7 @@ export interface SavedRunRecord {
     totalTokens: number;
     maxContextTokens: number;
   };
+  telemetry?: GenerationTelemetry;
 }
 
 export interface BeatDefinition {

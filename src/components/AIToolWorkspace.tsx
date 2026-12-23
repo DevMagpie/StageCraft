@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -19,6 +19,11 @@ import type {
   SavedRunRecord,
   StageFileEntry,
 } from '../shared/types';
+import {
+  formatTelemetrySummary,
+  GenerationStatusBar,
+  type LiveStreamState,
+} from './GenerationStatusBar';
 
 interface AIToolWorkspaceProps {
   projectName: string;
@@ -53,7 +58,9 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [isEditingManual, setIsEditingManual] = useState(false);
   const [showCollapsedReply, setShowCollapsedReply] = useState(false);
   const [running, setRunning] = useState(false);
+  const [liveStream, setLiveStream] = useState<LiveStreamState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const loadInitialData = async () => {
     try {
@@ -128,36 +135,114 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     );
   };
 
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleStopStream = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    setLiveStream(null);
+  };
+
   const runPrompt = async (opts: {
     promptText: string;
     history: ChatMessage[];
     forceContinue?: boolean;
     existingRunIndex?: number;
   }) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setRunning(true);
     setError(null);
+    setLiveStream({
+      phase: 'checking',
+      message: 'Checking model status...',
+      text: '',
+      tokens: 0,
+      tokensPerSecond: 0,
+      elapsedMs: 0,
+    });
+
+    let completedRun: SavedRunRecord | null = null;
+    let completedCommit: GitCommitSuggestion | null = null;
+    let streamError: string | null = null;
+
     try {
-      const res = await api.executeAiRun(projectName, {
-        stagePath,
-        toolId,
-        prefix,
-        prompt: opts.promptText,
-        contextFiles: selectedContextFiles,
-        history: opts.history,
-        forceContinue: opts.forceContinue,
-        runIndex: opts.existingRunIndex,
-      });
-      setActiveRun(res.run);
-      setManualDraft(res.run.output);
-      setIsEditingManual(false);
-      setFollowUpInput('');
-      const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
-      setRuns(refreshed.runs);
-      await onRunMutated(res.commitSuggestion);
+      await api.streamAiRun(
+        projectName,
+        {
+          stagePath,
+          toolId,
+          prefix,
+          prompt: opts.promptText,
+          contextFiles: selectedContextFiles,
+          history: opts.history,
+          forceContinue: opts.forceContinue,
+          runIndex: opts.existingRunIndex,
+        },
+        (event) => {
+          if (event.type === 'status') {
+            setLiveStream((prev) => ({
+              phase: event.phase,
+              message: event.message,
+              model: event.model,
+              previousModel: event.previousModel,
+              text: prev?.text ?? '',
+              tokens: prev?.tokens ?? 0,
+              tokensPerSecond: prev?.tokensPerSecond ?? 0,
+              elapsedMs: event.elapsedMs,
+              loadDurationMs: prev?.loadDurationMs,
+            }));
+          } else if (event.type === 'chunk') {
+            setLiveStream({
+              phase: 'generating',
+              message: 'Generating response...',
+              text: event.text,
+              tokens: event.tokens,
+              tokensPerSecond: event.tokensPerSecond,
+              elapsedMs: event.elapsedMs,
+              loadDurationMs: event.loadDurationMs,
+            });
+          } else if (event.type === 'done') {
+            completedRun = event.run;
+            completedCommit = event.commitSuggestion;
+          } else if (event.type === 'error') {
+            streamError = event.error;
+          }
+        },
+        controller.signal
+      );
+
+      if (streamError) {
+        setError(streamError);
+        return;
+      }
+
+      if (completedRun && completedCommit) {
+        const finalRun: SavedRunRecord = completedRun;
+        setActiveRun(finalRun);
+        setManualDraft(finalRun.output);
+        setIsEditingManual(false);
+        setFollowUpInput('');
+        const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
+        setRuns(refreshed.runs);
+        await onRunMutated(completedCommit);
+      }
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setRunning(false);
+      setLiveStream(null);
     }
   };
 
@@ -439,6 +524,15 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           </form>
         </section>
 
+        {/* Live Model Load/Swap Notice & Streaming Tokens/Sec */}
+        {running && liveStream && (
+          <GenerationStatusBar
+            stream={liveStream}
+            onStop={handleStopStream}
+            testId="ai-generation-status"
+          />
+        )}
+
         {/* Active Output / Warning / Manual Override Area */}
         {(activeRun || isEditingManual) && (
           <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
@@ -448,15 +542,29 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
                   ? `Run #${activeRun.runIndex} (${activeRun.folderName})`
                   : 'Manual Author Output'}
               </div>
-              {activeRun && (
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>Status: <strong className="text-slate-800 dark:text-slate-200">{activeRun.status}</strong></span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono">{activeRun.model}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeRun.tokenUsage.totalTokens} tokens</span>
-                </div>
-              )}
+              {activeRun && (() => {
+                const telemetryText = formatTelemetrySummary(activeRun.telemetry);
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span>Status: <strong className="text-slate-800 dark:text-slate-200">{activeRun.status}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono">{activeRun.model}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeRun.tokenUsage.totalTokens} tokens</span>
+                    {telemetryText && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          data-testid="ai-run-telemetry"
+                          className="font-mono text-emerald-700 dark:text-emerald-400"
+                        >
+                          {telemetryText}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Warning Banner with Quick Continue Actions */}

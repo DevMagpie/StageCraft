@@ -253,6 +253,34 @@ export default function App() {
     }
   };
 
+  const applyBackendsSummary = useCallback((backends: ProjectWorkspaceState['backends']) => {
+    setWorkspace((prev) => (prev ? { ...prev, backends } : prev));
+  }, []);
+
+  const handleRefreshBackends = useCallback(async () => {
+    const status = await api.getBackends();
+    applyBackendsSummary(status);
+  }, [applyBackendsSummary]);
+
+  const handleUpdateKeepAlive = useCallback(
+    async (keepAlive: string, backendId?: string) => {
+      const status = await api.updateBackendDefaults(keepAlive, backendId);
+      applyBackendsSummary(status);
+      if (activeProjectName) {
+        await refreshSettings(activeProjectName, inspectorStagePath);
+      }
+    },
+    [activeProjectName, applyBackendsSummary, inspectorStagePath, refreshSettings]
+  );
+
+  const handleUnloadModel = useCallback(
+    async (backendId: string, model?: string) => {
+      const res = await api.unloadBackendModel(backendId, model);
+      applyBackendsSummary(res.status);
+    },
+    [applyBackendsSummary]
+  );
+
   const handleSwitchProject = async (name: string) => {
     await refreshWorkspace(name, true);
   };
@@ -486,6 +514,9 @@ export default function App() {
             contextBreakdown={contextBreakdown}
             isSavingOverride={isSavingOverride}
             onSaveOverride={handleSaveOverride}
+            onRefreshBackends={handleRefreshBackends}
+            onUpdateKeepAlive={handleUpdateKeepAlive}
+            onUnloadModel={handleUnloadModel}
           />
         </div>
 
@@ -506,6 +537,9 @@ export default function App() {
                 contextBreakdown={contextBreakdown}
                 isSavingOverride={isSavingOverride}
                 onSaveOverride={handleSaveOverride}
+                onRefreshBackends={handleRefreshBackends}
+                onUpdateKeepAlive={handleUpdateKeepAlive}
+                onUnloadModel={handleUnloadModel}
               />
             </div>
           </div>

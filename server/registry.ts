@@ -13,6 +13,7 @@ defaults:
   temperature: 0.7
   num_ctx: 4096
   max_tokens: 1024
+  keep_alive: "5m"
   system_prompt: >
     You are a thoughtful collaborative writing partner. Respect the author's
     outline, world-building notes, and stage instructions. If essential details
@@ -32,7 +33,8 @@ backends:
   #   enabled: true
   #   endpoint: "http://192.168.1.50:11434"
   #   default_model: "llama3.1:8b"
-  #   timeout_ms: 15000
+  #   keep_alive: "5m"
+  #   timeout_ms: 120000
 `;
 
 export const DEFAULT_REGISTRY: RegistryConfig = {
@@ -646,9 +648,41 @@ export interface ParsedBackendsFile {
       enabled?: boolean;
       endpoint?: string;
       default_model?: string;
+      keep_alive?: string | number;
       timeout_ms?: number;
     }
   >;
+}
+
+const KEEP_ALIVE_DURATION_RE = /^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h|d))+$/i;
+
+export function normalizeKeepAlive(raw: unknown): {
+  apiValue: string | number;
+  label: string;
+} {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { apiValue: '5m', label: '5m' };
+  }
+  const str = String(raw).trim();
+  if (str === '-1') {
+    return { apiValue: -1, label: '-1' };
+  }
+  if (str === '0') {
+    return { apiValue: 0, label: '0' };
+  }
+  if (/^\d+$/.test(str)) {
+    const secs = Number(str);
+    if (!Number.isSafeInteger(secs) || secs < 0 || secs > 31536000) {
+      throw new Error(`Invalid keep_alive "${str}": seconds must be between 0 and 31536000.`);
+    }
+    return { apiValue: secs, label: `${secs}s` };
+  }
+  if (KEEP_ALIVE_DURATION_RE.test(str)) {
+    return { apiValue: str.toLowerCase(), label: str.toLowerCase() };
+  }
+  throw new Error(
+    `Invalid keep_alive "${str}". Use a duration like "5m", "30m", "1h", "0" (unload immediately), or "-1" (keep loaded).`
+  );
 }
 
 export async function ensureBackendsYaml(projectsDir: string): Promise<ParsedBackendsFile> {
@@ -675,6 +709,31 @@ export async function ensureBackendsYaml(projectsDir: string): Promise<ParsedBac
       },
     },
   };
+}
+
+export async function updateBackendsKeepAliveYaml(
+  projectsDir: string,
+  keepAliveRaw: unknown,
+  backendId?: string
+): Promise<ParsedBackendsFile> {
+  const normalized = normalizeKeepAlive(keepAliveRaw);
+  await ensureBackendsYaml(projectsDir);
+  const filePath = path.join(projectsDir, 'backends.yaml');
+  const raw = await fs.readFile(filePath, 'utf8');
+  const doc = YAML.parseDocument(raw);
+
+  if (backendId) {
+    const backendsNode = doc.get('backends', true);
+    if (!backendsNode || !YAML.isMap(backendsNode) || !backendsNode.has(backendId)) {
+      throw new Error(`Backend "${backendId}" not found in backends.yaml.`);
+    }
+    doc.setIn(['backends', backendId, 'keep_alive'], normalized.label);
+  } else {
+    doc.setIn(['defaults', 'keep_alive'], normalized.label);
+  }
+
+  await fs.writeFile(filePath, doc.toString(), 'utf8');
+  return ensureBackendsYaml(projectsDir);
 }
 
 export async function ensureRegistryYaml(projectsDir: string): Promise<RegistryConfig> {

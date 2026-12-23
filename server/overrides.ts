@@ -19,6 +19,7 @@ export const SYSTEM_DEFAULT_SETTINGS = {
   temperature: 0.7,
   num_ctx: 4096,
   max_tokens: 1024,
+  keep_alive: '5m',
   system_prompt:
     'You are a thoughtful collaborative writing partner. Respect the author’s voice, outline, and world-building notes. If essential details are missing, start your reply with "WARNING: " explaining what information is needed.',
 } as const;
@@ -63,6 +64,7 @@ export function resolveEffectiveSettings(
     temperature: SYSTEM_DEFAULT_SETTINGS.temperature,
     num_ctx: SYSTEM_DEFAULT_SETTINGS.num_ctx,
     max_tokens: SYSTEM_DEFAULT_SETTINGS.max_tokens,
+    keep_alive: SYSTEM_DEFAULT_SETTINGS.keep_alive,
     system_prompt: SYSTEM_DEFAULT_SETTINGS.system_prompt,
   };
 

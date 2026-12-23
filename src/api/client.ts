@@ -5,6 +5,7 @@ import type {
   ContextBreakdown,
   DownstreamChangeMode,
   EffectiveSettings,
+  GenerationStreamEvent,
   GitCommitSuggestion,
   ProjectSummary,
   ProjectWorkspaceState,
@@ -29,6 +30,69 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+async function consumeSseStream(
+  url: string,
+  body: unknown,
+  onEvent: (event: GenerationStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Request failed with status ${res.status}`);
+  }
+
+  if (!res.body) {
+    throw new Error('Streaming response body is unavailable.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const processFrame = (frame: string) => {
+    const lines = frame.split('\n');
+    for (const line of lines) {
+      if (line.startsWith('data:')) {
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as GenerationStreamEvent;
+          onEvent(parsed);
+        } catch {
+          // Ignore malformed keep-alive or partial chunk frames
+        }
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let separatorIdx = buffer.indexOf('\n\n');
+    while (separatorIdx !== -1) {
+      const frame = buffer.slice(0, separatorIdx);
+      buffer = buffer.slice(separatorIdx + 2);
+      processFrame(frame);
+      separatorIdx = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    processFrame(buffer);
+  }
+}
+
 export const api = {
   listProjects: () => requestJson<{ projects: ProjectSummary[] }>('/api/projects'),
 
@@ -50,6 +114,21 @@ export const api = {
     ),
 
   getBackends: () => requestJson<BackendStatusSummary>('/api/backends'),
+
+  updateBackendDefaults: (keepAlive: string, backendId?: string) =>
+    requestJson<BackendStatusSummary>('/api/backends/defaults', {
+      method: 'PATCH',
+      body: JSON.stringify({ keepAlive, backendId }),
+    }),
+
+  unloadBackendModel: (backendId: string, model?: string) =>
+    requestJson<{ unloaded: string[]; status: BackendStatusSummary }>(
+      `/api/backends/${encodeURIComponent(backendId)}/unload`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ model }),
+      }
+    ),
 
   listStageFiles: (projectName: string, stagePath: string) =>
     requestJson<{ files: StageFileEntry[] }>(
@@ -158,6 +237,28 @@ export const api = {
       }
     ),
 
+  streamAiRun: (
+    projectName: string,
+    payload: {
+      stagePath: string;
+      toolId: string;
+      prefix: 'To_' | 'Sp_';
+      prompt: string;
+      contextFiles: string[];
+      history: ChatMessage[];
+      forceContinue?: boolean;
+      runIndex?: number;
+    },
+    onEvent: (event: GenerationStreamEvent) => void,
+    signal?: AbortSignal
+  ) =>
+    consumeSseStream(
+      `/api/projects/${encodeURIComponent(projectName)}/ai-run/stream`,
+      payload,
+      onEvent,
+      signal
+    ),
+
   updateRunStatus: (
     projectName: string,
     runIndex: number,
@@ -216,6 +317,20 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }
+    ),
+
+  streamBeatRun: (
+    projectName: string,
+    beatIndex: number,
+    payload: { stagePath: string; prompt?: string; forceContinue?: boolean },
+    onEvent: (event: GenerationStreamEvent) => void,
+    signal?: AbortSignal
+  ) =>
+    consumeSseStream(
+      `/api/projects/${encodeURIComponent(projectName)}/beats/${beatIndex}/run/stream`,
+      payload,
+      onEvent,
+      signal
     ),
 
   saveManualBeat: (

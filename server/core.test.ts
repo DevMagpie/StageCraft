@@ -381,3 +381,143 @@ test('server.yaml bootstraps defaults, applies env overrides, validates port, an
   }
 });
 
+test('keep_alive normalization, GPU percent calculation, and comment-preserving backends.yaml updates', async () => {
+  const { computeGpuPercent } = await import('./backends');
+  const { ensureBackendsYaml, normalizeKeepAlive, updateBackendsKeepAliveYaml } = await import(
+    './registry'
+  );
+
+  assert.deepEqual(normalizeKeepAlive('5m'), { apiValue: '5m', label: '5m' });
+  assert.deepEqual(normalizeKeepAlive('1h30m'), { apiValue: '1h30m', label: '1h30m' });
+  assert.deepEqual(normalizeKeepAlive(0), { apiValue: 0, label: '0' });
+  assert.deepEqual(normalizeKeepAlive(-1), { apiValue: -1, label: '-1' });
+  assert.deepEqual(normalizeKeepAlive(120), { apiValue: 120, label: '120s' });
+  assert.throws(() => normalizeKeepAlive('forever'));
+  assert.throws(() => normalizeKeepAlive(-5));
+
+  assert.equal(computeGpuPercent(0, 0), 0);
+  assert.equal(computeGpuPercent(1000, 850), 85);
+  assert.equal(computeGpuPercent(1000, 1200), 100);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-keepalive-'));
+  try {
+    await ensureBackendsYaml(tmpDir);
+    const updated = await updateBackendsKeepAliveYaml(tmpDir, '30m');
+    assert.equal(updated.defaults?.keep_alive, '30m');
+    const raw = await fs.readFile(path.join(tmpDir, 'backends.yaml'), 'utf8');
+    assert.ok(raw.includes('# ollama:'), 'Commented # ollama: block must be preserved');
+    assert.ok(raw.includes('30m'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OllamaBackend queries /api/ps GPU split, unloads via keep_alive=0, and streams swap + tok/s telemetry', async () => {
+  const { OllamaBackend } = await import('./backends');
+  const originalFetch = globalThis.fetch;
+
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? 'GET';
+    const body =
+      typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({ url, method, body });
+
+    if (url.endsWith('/api/ps')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'llama3.1:8b',
+              size: 5_000_000_000,
+              size_vram: 4_000_000_000,
+              expires_at: new Date(Date.now() + 300_000).toISOString(),
+              details: { parameter_size: '8B', quantization_level: 'Q4_K_M' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.endsWith('/api/generate')) {
+      return new Response(JSON.stringify({ done: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.endsWith('/api/chat')) {
+      const ndjson =
+        [
+          JSON.stringify({ message: { content: 'Hello ' }, done: false }),
+          JSON.stringify({
+            message: { content: 'world.' },
+            done: true,
+            prompt_eval_count: 100,
+            prompt_eval_duration: 200_000_000,
+            eval_count: 50,
+            eval_duration: 500_000_000,
+            load_duration: 1_200_000_000,
+            total_duration: 1_900_000_000,
+          }),
+        ].join('\n') + '\n';
+      return new Response(ndjson, {
+        status: 200,
+        headers: { 'Content-Type': 'application/x-ndjson' },
+      });
+    }
+
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const backend = new OllamaBackend('ollama', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:11434',
+      default_model: 'llama3.1:8b',
+      keep_alive: '15m',
+      timeout_ms: 5000,
+    });
+
+    const running = await backend.listRunningModels();
+    assert.equal(running.length, 1);
+    assert.equal(running[0].name, 'llama3.1:8b');
+    assert.equal(running[0].gpuPercent, 80);
+
+    const unloaded = await backend.unloadModel('llama3.1:8b');
+    assert.deepEqual(unloaded.unloaded, ['llama3.1:8b']);
+    const unloadCall = calls.find((c) => c.url.endsWith('/api/generate'));
+    assert.equal(unloadCall?.body?.keep_alive, 0);
+    assert.equal(unloadCall?.body?.model, 'llama3.1:8b');
+
+    const events: Array<{ type: string; phase?: string; previousModel?: string }> = [];
+    const result = await backend.generateStream(
+      {
+        model: 'mistral:7b',
+        systemPrompt: 'Sys',
+        contextFiles: [],
+        prompt: 'Write a line.',
+        history: [],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 128,
+        keepAlive: '30m',
+      },
+      (ev) => events.push({ type: ev.type, phase: ev.type === 'status' ? ev.phase : undefined, previousModel: ev.type === 'status' ? ev.previousModel : undefined })
+    );
+
+    const swapEvent = events.find((e) => e.phase === 'swapping');
+    assert.ok(swapEvent, 'Expected swapping event when requesting a different model');
+    assert.equal(swapEvent.previousModel, 'llama3.1:8b');
+
+    assert.equal(result.output, 'Hello world.');
+    assert.equal(result.telemetry?.tokensPerSecond, 100);
+    assert.equal(result.telemetry?.loadDurationMs, 1200);
+    const chatCall = calls.find((c) => c.url.endsWith('/api/chat'));
+    assert.equal(chatCall?.body?.keep_alive, '30m');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

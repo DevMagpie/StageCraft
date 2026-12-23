@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Power,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type {
   BackendStatusSummary,
   ContextBreakdown,
@@ -16,6 +24,36 @@ interface RightSidebarProps {
   contextBreakdown: ContextBreakdown | null;
   isSavingOverride: boolean;
   onSaveOverride: (scopePath: string, updates: SettingValueMap) => Promise<void>;
+  onRefreshBackends?: () => Promise<void>;
+  onUpdateKeepAlive?: (keepAlive: string, backendId?: string) => Promise<void>;
+  onUnloadModel?: (backendId: string, model?: string) => Promise<void>;
+}
+
+const KEEP_ALIVE_PRESETS = ['0', '5m', '15m', '30m', '1h', '-1'];
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${Math.round(mb)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function formatExpiry(expiresAt?: string): string {
+  if (!expiresAt) return 'Active';
+  const ms = Date.parse(expiresAt);
+  if (!Number.isFinite(ms)) return 'Active';
+  const diffSec = Math.round((ms - Date.now()) / 1000);
+  if (diffSec > 60 * 60 * 24 * 30) return 'Pinned indefinitely';
+  if (diffSec <= 0) return 'Unloads immediately';
+  if (diffSec < 60) return `Unloads in ${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  if (mins < 60) return secs > 0 ? `Unloads in ${mins}m ${secs}s` : `Unloads in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `Unloads in ${hours}h ${remMins}m` : `Unloads in ${hours}h`;
 }
 
 export const RightSidebar: React.FC<RightSidebarProps> = ({
@@ -25,15 +63,33 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   contextBreakdown,
   isSavingOverride,
   onSaveOverride,
+  onRefreshBackends,
+  onUpdateKeepAlive,
+  onUnloadModel,
 }) => {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState<string>('');
   const [scopePath, setScopePath] = useState<string>('');
 
+  const [keepAliveDraft, setKeepAliveDraft] = useState<string>(
+    backends?.defaultKeepAlive ?? '5m'
+  );
+  const [savingKeepAlive, setSavingKeepAlive] = useState(false);
+  const [refreshingBackends, setRefreshingBackends] = useState(false);
+  const [unloadingTarget, setUnloadingTarget] = useState<string | null>(null);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [backendNotice, setBackendNotice] = useState<string | null>(null);
+
   useEffect(() => {
     setScopePath(activeTab?.stagePath ?? '');
     setEditingKey(null);
   }, [activeTab?.id, activeTab?.stagePath]);
+
+  useEffect(() => {
+    if (backends?.defaultKeepAlive) {
+      setKeepAliveDraft(backends.defaultKeepAlive);
+    }
+  }, [backends?.defaultKeepAlive]);
 
   const activeBackendInfo = backends?.backends.find(
     (b) => b.id === (settings?.values.backend || backends.activeBackendId)
@@ -51,6 +107,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       parsed = Math.max(0, Math.min(2, Number(draftValue) || 0.7));
     } else if (key === 'num_ctx' || key === 'max_tokens') {
       parsed = Math.max(128, Math.round(Number(draftValue) || 1024));
+    } else if (key === 'keep_alive') {
+      parsed = draftValue.trim();
     }
     await onSaveOverride(scopePath, { [key]: parsed });
     setEditingKey(null);
@@ -61,12 +119,64 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     setEditingKey(null);
   };
 
-  const settingDefs: Array<{ key: string; label: string; type: 'select' | 'number' | 'textarea' }> = [
+  const handleRefreshBackends = async () => {
+    if (!onRefreshBackends) return;
+    setRefreshingBackends(true);
+    setBackendError(null);
+    try {
+      await onRefreshBackends();
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingBackends(false);
+    }
+  };
+
+  const handleSaveKeepAlive = async (overrideValue?: string) => {
+    if (!onUpdateKeepAlive) return;
+    const valueToSave = (overrideValue ?? keepAliveDraft).trim();
+    if (!valueToSave) return;
+    setSavingKeepAlive(true);
+    setBackendError(null);
+    setBackendNotice(null);
+    try {
+      await onUpdateKeepAlive(valueToSave);
+      setKeepAliveDraft(valueToSave);
+      setBackendNotice(`Saved default keep-alive: ${valueToSave}`);
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingKeepAlive(false);
+    }
+  };
+
+  const handleUnload = async (backendId: string, model?: string) => {
+    if (!onUnloadModel) return;
+    const targetKey = `${backendId}:${model ?? '__all__'}`;
+    setUnloadingTarget(targetKey);
+    setBackendError(null);
+    setBackendNotice(null);
+    try {
+      await onUnloadModel(backendId, model);
+      setBackendNotice(model ? `Unloaded ${model}` : 'Unloaded all loaded models');
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUnloadingTarget(null);
+    }
+  };
+
+  const settingDefs: Array<{
+    key: string;
+    label: string;
+    type: 'select' | 'number' | 'text' | 'textarea';
+  }> = [
     { key: 'backend', label: 'Backend', type: 'select' },
     { key: 'model', label: 'Model', type: 'select' },
     { key: 'temperature', label: 'Temperature', type: 'number' },
     { key: 'num_ctx', label: 'Context Limit (num_ctx)', type: 'number' },
     { key: 'max_tokens', label: 'Max Output Tokens', type: 'number' },
+    { key: 'keep_alive', label: 'Keep Alive (keep_alive)', type: 'text' },
     { key: 'system_prompt', label: 'System Instructions', type: 'textarea' },
   ];
 
@@ -74,6 +184,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     activeTab?.kind === 'single-shot-ai' ||
     activeTab?.kind === 'interactive-notes-ai' ||
     activeTab?.kind === 'beat-prose';
+
+  const keepAliveDirty =
+    keepAliveDraft.trim() !== (backends?.defaultKeepAlive ?? '5m');
 
   return (
     <aside
@@ -94,51 +207,245 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         {/* Context window meter when AI tab is active */}
         {isAiTab && <ContextMeter breakdown={contextBreakdown} />}
 
-        {/* Active Backend & Ollama Model Discovery */}
+        {/* Active Backend, Loaded GPU/VRAM Memory & Keep-Alive Controls */}
         {backends && (
-          <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Backend Status
-            </h3>
-            <div className="space-y-2">
-              {backends.backends.map((b) => (
-                <div
-                  key={b.id}
-                  className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 text-xs space-y-1"
+          <section className="space-y-2.5" aria-label="Backend status and model memory">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Backend Status
+              </h3>
+              {onRefreshBackends && (
+                <button
+                  type="button"
+                  disabled={refreshingBackends}
+                  onClick={handleRefreshBackends}
+                  aria-label="Refresh backend status"
+                  className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                      {b.label}
-                    </span>
-                    {b.reachable ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 shrink-0">
-                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                        Ready
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 shrink-0">
-                        <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                        Unreachable
-                      </span>
+                  <RefreshCw
+                    className={`w-3 h-3 ${refreshingBackends ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Refresh
+                </button>
+              )}
+            </div>
+
+            {backendError && (
+              <div
+                role="alert"
+                className="rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-2.5 py-1.5 text-[11px] text-red-700 dark:text-red-300"
+              >
+                {backendError}
+              </div>
+            )}
+
+            {backendNotice && !backendError && (
+              <div
+                role="status"
+                className="rounded-md border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:text-emerald-300"
+              >
+                {backendNotice}
+              </div>
+            )}
+
+            {/* Global Default Keep-Alive Editor */}
+            {onUpdateKeepAlive && (
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="default-keep-alive-input"
+                    className="font-medium text-slate-800 dark:text-slate-200"
+                  >
+                    Default Keep-Alive
+                  </label>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {backends.defaultKeepAlive}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-6 gap-1">
+                  {KEEP_ALIVE_PRESETS.map((preset) => {
+                    const isSelected = keepAliveDraft.trim() === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={savingKeepAlive}
+                        onClick={() => handleSaveKeepAlive(preset)}
+                        className={`rounded border py-1 font-mono text-[10px] transition-colors cursor-pointer disabled:opacity-50 ${
+                          isSelected
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="default-keep-alive-input"
+                    type="text"
+                    value={keepAliveDraft}
+                    onChange={(e) => setKeepAliveDraft(e.target.value)}
+                    placeholder="e.g. 5m, 30m, 1h, 0, -1"
+                    className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingKeepAlive || !keepAliveDraft.trim()}
+                    onClick={() => handleSaveKeepAlive()}
+                    className={`rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                      keepAliveDirty
+                        ? 'bg-blue-600 text-white hover:bg-blue-700'
+                        : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {savingKeepAlive ? 'Saving' : 'Save'}
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                  Saved to <span className="font-mono">backends.yaml</span>. Use <span className="font-mono">0</span> to unload immediately or <span className="font-mono">-1</span> to stay loaded.
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {backends.backends.map((b) => {
+                const isUnloadingAll = unloadingTarget === `${b.id}:__all__`;
+                return (
+                  <div
+                    key={b.id}
+                    className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 text-xs space-y-2"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          {b.label}
+                        </span>
+                        {b.reachable ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 shrink-0">
+                            <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                            Ready
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 shrink-0">
+                            <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                            Unreachable
+                          </span>
+                        )}
+                      </div>
+                      {b.endpoint && (
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {b.endpoint}
+                        </div>
+                      )}
+                      {b.error && (
+                        <div className="text-[11px] text-red-600 dark:text-red-400 leading-snug">
+                          {b.error}
+                        </div>
+                      )}
+                      {b.availableModels.length > 0 && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                          Models: {b.availableModels.map((m) => m.name).join(', ')}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Loaded Models & GPU VRAM vs Total Size */}
+                    {b.reachable && (
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                            <Cpu className="w-3 h-3 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                            Loaded in Memory ({b.runningModels.length})
+                          </span>
+                          {onUnloadModel && b.runningModels.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={unloadingTarget !== null}
+                              onClick={() => handleUnload(b.id)}
+                              className="text-[10px] font-medium text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 cursor-pointer"
+                            >
+                              {isUnloadingAll ? 'Unloading...' : 'Unload All'}
+                            </button>
+                          )}
+                        </div>
+
+                        {b.runningModels.length === 0 ? (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            No models currently loaded.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {b.runningModels.map((m) => {
+                              const isUnloadingOne = unloadingTarget === `${b.id}:${m.name}`;
+                              const gpuWidth = Math.max(0, Math.min(100, m.gpuPercent));
+                              return (
+                                <div
+                                  key={m.name}
+                                  data-testid={`loaded-model-${m.name}`}
+                                  className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-[11px] font-medium text-slate-900 dark:text-slate-100 truncate">
+                                      {m.name}
+                                    </span>
+                                    {onUnloadModel && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Unload ${m.name}`}
+                                        disabled={unloadingTarget !== null}
+                                        onClick={() => handleUnload(b.id, m.name)}
+                                        className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:border-red-400 hover:text-red-700 dark:hover:border-red-700 dark:hover:text-red-300 disabled:opacity-50 shrink-0 cursor-pointer"
+                                      >
+                                        <Power className="w-2.5 h-2.5" aria-hidden="true" />
+                                        {isUnloadingOne ? 'Unloading' : 'Unload'}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div
+                                    role="progressbar"
+                                    aria-label={`${m.name} GPU memory share`}
+                                    aria-valuenow={gpuWidth}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    className="h-2 w-full rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"
+                                  >
+                                    <div
+                                      className="h-full bg-emerald-500 dark:bg-emerald-500 transition-all"
+                                      style={{ width: `${gpuWidth}%` }}
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                    <span>
+                                      GPU {formatBytes(m.sizeVramBytes)} / {formatBytes(m.sizeBytes)}
+                                    </span>
+                                    <span className="font-mono font-medium text-emerald-700 dark:text-emerald-400">
+                                      {gpuWidth}% GPU
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    <span>{formatExpiry(m.expiresAt)}</span>
+                                    {m.details && <span className="font-mono truncate">{m.details}</span>}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                  {b.endpoint && (
-                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {b.endpoint}
-                    </div>
-                  )}
-                  {b.error && (
-                    <div className="text-[11px] text-red-600 dark:text-red-400 leading-snug">
-                      {b.error}
-                    </div>
-                  )}
-                  {b.availableModels.length > 0 && (
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Models: {b.availableModels.map((m) => m.name).join(', ')}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

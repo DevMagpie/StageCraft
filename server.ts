@@ -4,6 +4,7 @@ import path from 'node:path';
 import type {
   ChatMessage,
   DownstreamChangeMode,
+  GenerationStreamEvent,
   RunStatus,
   SettingValueMap,
 } from './src/shared/types.ts';
@@ -38,7 +39,11 @@ import {
   updateToolRunStatus,
   writeStageFile,
 } from './server/projectStore.ts';
-import { ensureBackendsYaml, ensureRegistryYaml } from './server/registry.ts';
+import {
+  ensureBackendsYaml,
+  ensureRegistryYaml,
+  updateBackendsKeepAliveYaml,
+} from './server/registry.ts';
 import {
   createDomainAndCorsMiddleware,
   ensureServerConfigYaml,
@@ -83,6 +88,48 @@ async function createApp() {
       const registry = new BackendRegistry(cfg);
       const status = await registry.getStatusSummary();
       res.json(status);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.patch('/api/backends/defaults', async (req, res) => {
+    try {
+      const keepAlive = req.body?.keepAlive;
+      const backendId =
+        typeof req.body?.backendId === 'string' && req.body.backendId.trim()
+          ? req.body.backendId.trim()
+          : undefined;
+      if (keepAlive === undefined) {
+        res.status(400).json({ error: 'keepAlive value is required.' });
+        return;
+      }
+      const cfg = await updateBackendsKeepAliveYaml(PROJECTS_DIR, keepAlive, backendId);
+      const registry = new BackendRegistry(cfg);
+      const status = await registry.getStatusSummary();
+      res.json(status);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/backends/:id/unload', async (req, res) => {
+    try {
+      const backendId = String(req.params.id ?? '').trim();
+      const model =
+        typeof req.body?.model === 'string' && req.body.model.trim()
+          ? req.body.model.trim()
+          : undefined;
+      if (model && (model.length > 200 || /[\r\n\0]/.test(model))) {
+        res.status(400).json({ error: 'Invalid model name.' });
+        return;
+      }
+      const cfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registry = new BackendRegistry(cfg);
+      const backend = registry.getBackend(backendId);
+      const result = await backend.unloadModel(model);
+      const status = await registry.getStatusSummary();
+      res.json({ unloaded: result.unloaded, status });
     } catch (err) {
       sendError(res, err);
     }
@@ -439,6 +486,9 @@ async function createApp() {
         temperature: Number(settings.values.temperature) || 0.7,
         numCtx: Number(settings.values.num_ctx) || 4096,
         maxTokens: Number(settings.values.max_tokens) || 1024,
+        keepAlive: String(
+          settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'
+        ),
         forceContinue,
       });
 
@@ -489,6 +539,7 @@ async function createApp() {
           contextFiles,
           messages: updatedMessages,
           tokenUsage: result.tokenUsage,
+          telemetry: result.telemetry,
         },
         existingRunIndex
       );
@@ -504,6 +555,178 @@ async function createApp() {
       });
     } catch (err) {
       sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/ai-run/stream', async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const sendEvent = (event: GenerationStreamEvent) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    };
+
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const toolId = String(req.body?.toolId ?? 'single_shot_ai');
+      const prefix: 'To_' | 'Sp_' = req.body?.prefix === 'Sp_' ? 'Sp_' : 'To_';
+      const prompt = String(req.body?.prompt ?? '').trim();
+      const contextFiles = Array.isArray(req.body?.contextFiles)
+        ? (req.body.contextFiles as string[])
+        : [];
+      const history = Array.isArray(req.body?.history)
+        ? (req.body.history as ChatMessage[])
+        : [];
+      const forceContinue = Boolean(req.body?.forceContinue);
+      const existingRunIndex =
+        typeof req.body?.runIndex === 'number' ? req.body.runIndex : undefined;
+
+      if (!prompt && !forceContinue) {
+        res.status(400).json({ error: 'Prompt cannot be empty.' });
+        return;
+      }
+
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
+      for (const st of registryConfig.stages) {
+        const matchedTool = st.tools.find((t) => t.id === toolId);
+        const matchedStep = st.steps.find((s) => s.id === toolId);
+        if (matchedTool?.disabled || matchedStep?.disabled) {
+          res.status(403).json({
+            error: `Tool or step "${toolId}" is disabled in registry.yaml.`,
+          });
+          return;
+        }
+      }
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const globalDefaults: SettingValueMap = {
+        backend: backendsCfg.active_backend,
+        ...backendsCfg.defaults,
+      };
+      const settings = await getStageEffectiveSettings(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        globalDefaults,
+        registryConfig
+      );
+
+      const backendRegistry = new BackendRegistry(backendsCfg);
+      const backendId = String(settings.values.backend || backendsCfg.active_backend);
+      const backend = backendRegistry.getBackend(backendId);
+
+      const loadedFiles: Array<{ name: string; content: string }> = [];
+      for (const fileName of contextFiles) {
+        try {
+          const f = await readStageFile(PROJECTS_DIR, req.params.name, stagePath, fileName);
+          loadedFiles.push({ name: f.fileName, content: f.content });
+        } catch {
+          // Skip missing file
+        }
+      }
+
+      const effectiveModel =
+        String(settings.values.model || '') || backend.defaultModel;
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const result = await backend.generateStream(
+        {
+          model: effectiveModel,
+          systemPrompt: String(settings.values.system_prompt || ''),
+          contextFiles: loadedFiles,
+          prompt: prompt || 'Continue and expand the previous response.',
+          history,
+          temperature: Number(settings.values.temperature) || 0.7,
+          numCtx: Number(settings.values.num_ctx) || 4096,
+          maxTokens: Number(settings.values.max_tokens) || 1024,
+          keepAlive: String(
+            settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'
+          ),
+          forceContinue,
+        },
+        sendEvent,
+        controller.signal
+      );
+
+      const now = new Date().toISOString();
+      const updatedMessages: ChatMessage[] = [
+        ...history,
+        { role: 'user', content: prompt || 'Continue anyway.', timestamp: now },
+        {
+          role: 'assistant',
+          content: result.output,
+          timestamp: now,
+          isWarning: result.hasWarning,
+        },
+      ];
+
+      const parentPath = resolveDirectParentStagePath(stagePath);
+      const upwardWarning =
+        result.hasWarning || prompt.toLowerCase().includes('[delta]')
+          ? buildDeltaWarning({
+              sourceStagePath: stagePath,
+              targetStagePath: parentPath,
+              targetLabel: parentPath || 'Project Root',
+              summary:
+                result.warningReason ||
+                `Potential drift or new details flagged for parent stage (${parentPath || 'Project Root'}).`,
+            })
+          : undefined;
+
+      const saved = await saveToolRun(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        toolId,
+        prefix,
+        {
+          toolId,
+          prefix,
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+          backend: result.backendId,
+          model: result.model,
+          prompt: prompt || 'Continue anyway.',
+          output: result.output,
+          hasWarning: result.hasWarning,
+          warningReason: result.warningReason,
+          upwardWarning,
+          contextFiles,
+          messages: updatedMessages,
+          tokenUsage: result.tokenUsage,
+          telemetry: result.telemetry,
+        },
+        existingRunIndex
+      );
+
+      const scopeLabel = stagePath || 'Project Root';
+      sendEvent({
+        type: 'done',
+        run: saved.run,
+        commitSuggestion: {
+          recommendedMessage: `Save AI run ${saved.run.folderName} in ${scopeLabel}`,
+          summary: `Recorded AI output in ${saved.relativeToProject}`,
+          changedPaths: [saved.relativeToProject],
+        },
+      });
+      res.end();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!res.headersSent) {
+        sendError(res, err);
+      } else {
+        sendEvent({ type: 'error', error: msg });
+        res.end();
+      }
     }
   });
 
@@ -649,6 +872,9 @@ async function createApp() {
         temperature: Number(settings.values.temperature) || 0.8,
         numCtx: Number(settings.values.num_ctx) || 4096,
         maxTokens: Number(settings.values.max_tokens) || 768,
+        keepAlive: String(
+          settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'
+        ),
         forceContinue,
       });
 
@@ -681,6 +907,7 @@ async function createApp() {
         contextFiles: contextFiles.map((f) => f.name),
         messages: [],
         tokenUsage: result.tokenUsage,
+        telemetry: result.telemetry,
       });
 
       const state = await getBeatWorkspaceState(PROJECTS_DIR, req.params.name, stagePath);
@@ -695,6 +922,146 @@ async function createApp() {
       });
     } catch (err) {
       sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/beats/:beatIndex/run/stream', async (req, res) => {
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const sendEvent = (event: GenerationStreamEvent) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    };
+
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const beatIndex = Number(req.params.beatIndex);
+      const customPrompt = String(req.body?.prompt ?? '').trim();
+      const forceContinue = Boolean(req.body?.forceContinue);
+
+      const ws = await getBeatWorkspaceState(PROJECTS_DIR, req.params.name, stagePath);
+      const slot = ws.beats.find((b) => b.beat.index === beatIndex);
+      if (!slot) {
+        res.status(404).json({ error: `Beat ${beatIndex} not found.` });
+        return;
+      }
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
+      const globalDefaults: SettingValueMap = {
+        backend: backendsCfg.active_backend,
+        ...backendsCfg.defaults,
+      };
+      const settings = await getStageEffectiveSettings(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        globalDefaults,
+        registryConfig
+      );
+      const backendRegistry = new BackendRegistry(backendsCfg);
+      const backendId = String(settings.values.backend || backendsCfg.active_backend);
+      const backend = backendRegistry.getBackend(backendId);
+
+      const prevSlot = ws.beats.find((b) => b.beat.index === beatIndex - 1);
+      const contextFiles: Array<{ name: string; content: string }> = [
+        {
+          name: `beat_${beatIndex}_spec.md`,
+          content: `Beat ${slot.beat.index}: ${slot.beat.title}\nIntent: ${slot.beat.intent}\nCues: ${(slot.beat.cues ?? []).join(', ')}`,
+        },
+      ];
+      if (prevSlot?.activeRun) {
+        contextFiles.push({
+          name: `prev_beat_${prevSlot.beat.index}.md`,
+          content: prevSlot.activeRun.output.slice(-600),
+        });
+      }
+
+      const effectivePrompt =
+        customPrompt ||
+        `Draft prose for Beat ${slot.beat.index} ("${slot.beat.title}"): ${slot.beat.intent}`;
+      const effectiveModel = String(settings.values.model || '') || backend.defaultModel;
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const result = await backend.generateStream(
+        {
+          model: effectiveModel,
+          systemPrompt: String(settings.values.system_prompt || ''),
+          contextFiles,
+          prompt: effectivePrompt,
+          history: [],
+          temperature: Number(settings.values.temperature) || 0.8,
+          numCtx: Number(settings.values.num_ctx) || 4096,
+          maxTokens: Number(settings.values.max_tokens) || 768,
+          keepAlive: String(
+            settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'
+          ),
+          forceContinue,
+        },
+        sendEvent,
+        controller.signal
+      );
+
+      const sceneParent = resolveParentScenePath(stagePath);
+      const st11Target = sceneParent ? `${sceneParent}/St_11/0` : 'St_11/0';
+      const upwardWarning =
+        result.hasWarning || effectivePrompt.toLowerCase().includes('[delta]')
+          ? buildDeltaWarning({
+              sourceStagePath: stagePath,
+              targetStagePath: st11Target,
+              targetLabel: st11Target,
+              summary:
+                result.warningReason ||
+                `Beat ${beatIndex} flagged potential beat/canon drift for ${st11Target}.`,
+            })
+          : undefined;
+
+      const now = new Date().toISOString();
+      const saved = await writeBeatRun(PROJECTS_DIR, req.params.name, stagePath, beatIndex, {
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+        backend: result.backendId,
+        model: result.model,
+        prompt: effectivePrompt,
+        output: result.output,
+        hasWarning: result.hasWarning,
+        warningReason: result.warningReason,
+        upwardWarning,
+        contextFiles: contextFiles.map((f) => f.name),
+        messages: [],
+        tokenUsage: result.tokenUsage,
+        telemetry: result.telemetry,
+      });
+
+      const state = await getBeatWorkspaceState(PROJECTS_DIR, req.params.name, stagePath);
+      sendEvent({
+        type: 'done',
+        run: saved.run,
+        state,
+        commitSuggestion: {
+          recommendedMessage: `Draft beat ${beatIndex} (${saved.run.folderName})`,
+          summary: `Saved beat ${beatIndex} draft at ${saved.relativeToProject}`,
+          changedPaths: [saved.relativeToProject],
+        },
+      });
+      res.end();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!res.headersSent) {
+        sendError(res, err);
+      } else {
+        sendEvent({ type: 'error', error: msg });
+        res.end();
+      }
     }
   });
 

@@ -2,8 +2,11 @@ import type {
   BackendModelInfo,
   BackendStatusSummary,
   ChatMessage,
+  GenerationStreamEvent,
+  GenerationTelemetry,
+  LoadedModelInfo,
 } from '../src/shared/types.ts';
-import type { ParsedBackendsFile } from './registry.ts';
+import { normalizeKeepAlive, type ParsedBackendsFile } from './registry.ts';
 import { estimateTokenCount } from './contextBudget.ts';
 
 export interface BackendGenerateRequest {
@@ -15,6 +18,7 @@ export interface BackendGenerateRequest {
   temperature: number;
   numCtx: number;
   maxTokens: number;
+  keepAlive?: string | number;
   forceContinue?: boolean;
 }
 
@@ -30,7 +34,12 @@ export interface BackendGenerateResult {
     totalTokens: number;
     maxContextTokens: number;
   };
+  telemetry?: GenerationTelemetry;
 }
+
+export type StreamCallback = (
+  event: Extract<GenerationStreamEvent, { type: 'status' | 'chunk' }>
+) => void;
 
 export interface LLMBackend {
   readonly id: string;
@@ -40,10 +49,18 @@ export interface LLMBackend {
   readonly enabled: boolean;
   readonly endpoint?: string;
   readonly defaultModel: string;
+  readonly defaultKeepAlive: string;
 
   healthCheck(): Promise<{ reachable: boolean; error?: string }>;
   listModels(): Promise<BackendModelInfo[]>;
+  listRunningModels(): Promise<LoadedModelInfo[]>;
+  unloadModel(model?: string): Promise<{ unloaded: string[] }>;
   generate(request: BackendGenerateRequest): Promise<BackendGenerateResult>;
+  generateStream(
+    request: BackendGenerateRequest,
+    onEvent: StreamCallback,
+    signal?: AbortSignal
+  ): Promise<BackendGenerateResult>;
 }
 
 const LOREM_PARAGRAPHS = [
@@ -53,6 +70,55 @@ const LOREM_PARAGRAPHS = [
   'Integer in mauris eu nibh euismod gravida. Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit, et tempor orci ullamcorper sit amet, preserving continuity with prior stage notes.',
 ];
 
+// Process-level state for the testing backend so unload/swap actions persist across BackendRegistry instantiations
+const loremLoadedModels = new Map<string, LoadedModelInfo[]>();
+
+const LOREM_MODEL_SIZES: Record<string, { sizeBytes: number; sizeVramBytes: number; details: string }> = {
+  'lorem-editorial-v1': {
+    sizeBytes: 4_800_000_000,
+    sizeVramBytes: 4_100_000_000,
+    details: '4.8B · Q4_K_M (mock)',
+  },
+  'lorem-concise-v1': {
+    sizeBytes: 2_200_000_000,
+    sizeVramBytes: 2_200_000_000,
+    details: '2.2B · Q4_K_M (mock)',
+  },
+  'lorem-longform-v2': {
+    sizeBytes: 8_900_000_000,
+    sizeVramBytes: 6_400_000_000,
+    details: '8.9B · Q5_K_M (mock)',
+  },
+};
+
+export function computeGpuPercent(sizeBytes: number, sizeVramBytes: number): number {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return 0;
+  if (!Number.isFinite(sizeVramBytes) || sizeVramBytes <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((sizeVramBytes / sizeBytes) * 100)));
+}
+
+function buildMockExpiry(keepAlive: string | number): string | undefined {
+  const norm = normalizeKeepAlive(keepAlive);
+  if (norm.apiValue === -1) {
+    return new Date('2318-01-01T00:00:00.000Z').toISOString();
+  }
+  if (norm.apiValue === 0) return undefined;
+  let ms = 5 * 60 * 1000;
+  if (typeof norm.apiValue === 'number') {
+    ms = norm.apiValue * 1000;
+  } else {
+    const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/i.exec(norm.apiValue);
+    if (match) {
+      const value = Number(match[1]);
+      const unit = match[2].toLowerCase();
+      const mult =
+        unit === 'ms' ? 1 : unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 86400000;
+      ms = value * mult;
+    }
+  }
+  return new Date(Date.now() + ms).toISOString();
+}
+
 export class LoremIpsumBackend implements LLMBackend {
   readonly id: string;
   readonly label: string;
@@ -60,12 +126,22 @@ export class LoremIpsumBackend implements LLMBackend {
   readonly configured = true;
   readonly enabled: boolean;
   readonly defaultModel: string;
+  readonly defaultKeepAlive: string;
 
-  constructor(id: string, config: { label?: string; enabled?: boolean; default_model?: string }) {
+  constructor(
+    id: string,
+    config: {
+      label?: string;
+      enabled?: boolean;
+      default_model?: string;
+      keep_alive?: string | number;
+    }
+  ) {
     this.id = id;
     this.label = config.label ?? 'Lorem Ipsum (Testing Backend)';
     this.enabled = config.enabled ?? true;
     this.defaultModel = config.default_model ?? 'lorem-editorial-v1';
+    this.defaultKeepAlive = normalizeKeepAlive(config.keep_alive).label;
   }
 
   async healthCheck(): Promise<{ reachable: boolean; error?: string }> {
@@ -74,17 +150,54 @@ export class LoremIpsumBackend implements LLMBackend {
 
   async listModels(): Promise<BackendModelInfo[]> {
     return [
-      { name: 'lorem-editorial-v1', details: 'Structured prose & beat mock (4k ctx)' },
-      { name: 'lorem-concise-v1', details: 'Short diagnostic test output' },
-      { name: 'lorem-longform-v2', details: 'Extended multi-paragraph test output' },
+      {
+        name: 'lorem-editorial-v1',
+        size: LOREM_MODEL_SIZES['lorem-editorial-v1'].sizeBytes,
+        details: 'Structured prose & beat mock (4k ctx)',
+      },
+      {
+        name: 'lorem-concise-v1',
+        size: LOREM_MODEL_SIZES['lorem-concise-v1'].sizeBytes,
+        details: 'Short diagnostic test output',
+      },
+      {
+        name: 'lorem-longform-v2',
+        size: LOREM_MODEL_SIZES['lorem-longform-v2'].sizeBytes,
+        details: 'Extended multi-paragraph test output',
+      },
     ];
   }
 
-  async generate(request: BackendGenerateRequest): Promise<BackendGenerateResult> {
-    if (!this.enabled) {
-      throw new Error(`Backend "${this.id}" is disabled in backends.yaml.`);
-    }
+  async listRunningModels(): Promise<LoadedModelInfo[]> {
+    if (!this.enabled) return [];
+    const current = loremLoadedModels.get(this.id) ?? [];
+    const now = Date.now();
+    const active = current.filter((m) => !m.expiresAt || Date.parse(m.expiresAt) > now);
+    loremLoadedModels.set(this.id, active);
+    return active;
+  }
 
+  async unloadModel(model?: string): Promise<{ unloaded: string[] }> {
+    const current = await this.listRunningModels();
+    if (!model) {
+      loremLoadedModels.set(this.id, []);
+      return { unloaded: current.map((m) => m.name) };
+    }
+    const next = current.filter((m) => m.name !== model);
+    const removed = current.filter((m) => m.name === model).map((m) => m.name);
+    loremLoadedModels.set(this.id, next);
+    return { unloaded: removed };
+  }
+
+  private buildMockResult(request: BackendGenerateRequest): {
+    output: string;
+    hasWarning: boolean;
+    warningReason?: string;
+    selectedModel: string;
+    promptTokens: number;
+    completionTokens: number;
+  } {
+    const selectedModel = request.model || this.defaultModel;
     const promptLower = request.prompt.toLowerCase();
     const wantsWarning =
       !request.forceContinue &&
@@ -116,7 +229,7 @@ export class LoremIpsumBackend implements LLMBackend {
       ].join('\n');
     } else {
       const paragraphCount =
-        request.model === 'lorem-concise-v1' ? 1 : request.model === 'lorem-longform-v2' ? 4 : 2;
+        selectedModel === 'lorem-concise-v1' ? 1 : selectedModel === 'lorem-longform-v2' ? 4 : 2;
       const body = LOREM_PARAGRAPHS.slice(0, paragraphCount).join('\n\n');
       const continuationTag = request.forceContinue ? ' (Continued upon author directive)' : '';
       const heading = `### Draft Output${continuationTag}`;
@@ -131,20 +244,166 @@ export class LoremIpsumBackend implements LLMBackend {
       request.prompt,
     ].join('\n');
 
-    const promptTokens = estimateTokenCount(promptText);
-    const completionTokens = estimateTokenCount(output);
-
     return {
       output,
       hasWarning,
       warningReason,
-      model: request.model || this.defaultModel,
+      selectedModel,
+      promptTokens: estimateTokenCount(promptText),
+      completionTokens: estimateTokenCount(output),
+    };
+  }
+
+  private markModelLoaded(model: string, keepAlive: string | number) {
+    const norm = normalizeKeepAlive(keepAlive);
+    if (norm.apiValue === 0) {
+      loremLoadedModels.set(
+        this.id,
+        (loremLoadedModels.get(this.id) ?? []).filter((m) => m.name !== model)
+      );
+      return;
+    }
+    const spec = LOREM_MODEL_SIZES[model] ?? {
+      sizeBytes: 4_800_000_000,
+      sizeVramBytes: 4_100_000_000,
+      details: 'mock',
+    };
+    const info: LoadedModelInfo = {
+      name: model,
+      sizeBytes: spec.sizeBytes,
+      sizeVramBytes: spec.sizeVramBytes,
+      gpuPercent: computeGpuPercent(spec.sizeBytes, spec.sizeVramBytes),
+      expiresAt: buildMockExpiry(norm.apiValue),
+      details: spec.details,
+    };
+    loremLoadedModels.set(this.id, [info]);
+  }
+
+  async generate(request: BackendGenerateRequest): Promise<BackendGenerateResult> {
+    if (!this.enabled) {
+      throw new Error(`Backend "${this.id}" is disabled in backends.yaml.`);
+    }
+    const { output, hasWarning, warningReason, selectedModel, promptTokens, completionTokens } =
+      this.buildMockResult(request);
+    this.markModelLoaded(selectedModel, request.keepAlive ?? this.defaultKeepAlive);
+    return {
+      output,
+      hasWarning,
+      warningReason,
+      model: selectedModel,
       backendId: this.id,
       tokenUsage: {
         promptTokens,
         completionTokens,
         totalTokens: promptTokens + completionTokens,
         maxContextTokens: request.numCtx,
+      },
+      telemetry: {
+        tokensPerSecond: 64.0,
+        loadDurationMs: 120,
+        evalDurationMs: Math.round((completionTokens / 64) * 1000),
+      },
+    };
+  }
+
+  async generateStream(
+    request: BackendGenerateRequest,
+    onEvent: StreamCallback,
+    signal?: AbortSignal
+  ): Promise<BackendGenerateResult> {
+    if (!this.enabled) {
+      throw new Error(`Backend "${this.id}" is disabled in backends.yaml.`);
+    }
+    const startedAt = Date.now();
+    const { output, hasWarning, warningReason, selectedModel, promptTokens, completionTokens } =
+      this.buildMockResult(request);
+
+    const running = await this.listRunningModels();
+    const alreadyLoaded = running.some((m) => m.name === selectedModel);
+    const otherLoaded = running.find((m) => m.name !== selectedModel);
+
+    if (!alreadyLoaded) {
+      onEvent({
+        type: 'status',
+        phase: otherLoaded ? 'swapping' : 'loading',
+        message: otherLoaded
+          ? `Swapping model: unloading ${otherLoaded.name} and loading ${selectedModel}...`
+          : `Loading ${selectedModel} into memory...`,
+        model: selectedModel,
+        previousModel: otherLoaded?.name,
+        elapsedMs: Date.now() - startedAt,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    } else {
+      onEvent({
+        type: 'status',
+        phase: 'prompt_eval',
+        message: `Evaluating prompt with ${selectedModel}...`,
+        model: selectedModel,
+        elapsedMs: Date.now() - startedAt,
+      });
+    }
+
+    if (signal?.aborted) {
+      throw new Error('Generation aborted by client.');
+    }
+
+    this.markModelLoaded(selectedModel, request.keepAlive ?? this.defaultKeepAlive);
+    const loadDurationMs = Date.now() - startedAt;
+
+    onEvent({
+      type: 'status',
+      phase: 'generating',
+      message: `Generating with ${selectedModel}...`,
+      model: selectedModel,
+      elapsedMs: loadDurationMs,
+    });
+
+    const words = output.split(/(\s+)/);
+    let assembled = '';
+    const genStart = Date.now();
+    const batchSize = Math.max(4, Math.ceil(words.length / 8));
+    for (let i = 0; i < words.length; i += batchSize) {
+      if (signal?.aborted) {
+        throw new Error('Generation aborted by client.');
+      }
+      const delta = words.slice(i, i + batchSize).join('');
+      assembled += delta;
+      const tokens = estimateTokenCount(assembled);
+      const genElapsedSec = Math.max(0.05, (Date.now() - genStart) / 1000);
+      const tps = Number((tokens / genElapsedSec).toFixed(1));
+      onEvent({
+        type: 'chunk',
+        delta,
+        text: assembled,
+        tokens,
+        tokensPerSecond: tps,
+        elapsedMs: Date.now() - startedAt,
+        loadDurationMs,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    }
+
+    const totalEvalMs = Math.max(10, Date.now() - genStart);
+    const finalTps = Number((completionTokens / (totalEvalMs / 1000)).toFixed(1));
+
+    return {
+      output,
+      hasWarning,
+      warningReason,
+      model: selectedModel,
+      backendId: this.id,
+      tokenUsage: {
+        promptTokens,
+        completionTokens,
+        totalTokens: promptTokens + completionTokens,
+        maxContextTokens: request.numCtx,
+      },
+      telemetry: {
+        tokensPerSecond: finalTps,
+        loadDurationMs,
+        evalDurationMs: totalEvalMs,
+        totalDurationMs: Date.now() - startedAt,
       },
     };
   }
@@ -171,6 +430,7 @@ export class OllamaBackend implements LLMBackend {
   readonly enabled: boolean;
   readonly endpoint: string;
   readonly defaultModel: string;
+  readonly defaultKeepAlive: string;
   private readonly timeoutMs: number;
 
   constructor(
@@ -180,6 +440,7 @@ export class OllamaBackend implements LLMBackend {
       enabled?: boolean;
       endpoint?: string;
       default_model?: string;
+      keep_alive?: string | number;
       timeout_ms?: number;
     }
   ) {
@@ -193,7 +454,8 @@ export class OllamaBackend implements LLMBackend {
     const parsedUrl = validateOllamaEndpoint(rawEndpoint);
     this.endpoint = parsedUrl.toString().replace(/\/+$/, '');
     this.defaultModel = config.default_model ?? 'llama3.1:8b';
-    this.timeoutMs = Math.max(1000, Math.min(120000, Number(config.timeout_ms) || 10000));
+    this.defaultKeepAlive = normalizeKeepAlive(config.keep_alive).label;
+    this.timeoutMs = Math.max(1000, Math.min(300000, Number(config.timeout_ms) || 120000));
   }
 
   async healthCheck(): Promise<{ reachable: boolean; error?: string }> {
@@ -260,13 +522,91 @@ export class OllamaBackend implements LLMBackend {
     }));
   }
 
-  async generate(request: BackendGenerateRequest): Promise<BackendGenerateResult> {
+  async listRunningModels(): Promise<LoadedModelInfo[]> {
+    if (!this.enabled) return [];
+    let response: Response;
+    try {
+      response = await fetch(`${this.endpoint}/api/ps`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 3500)),
+      });
+    } catch {
+      return [];
+    }
+    if (!response.ok) return [];
+    const data = (await response.json().catch(() => ({}))) as {
+      models?: Array<{
+        name?: string;
+        model?: string;
+        size?: number;
+        size_vram?: number;
+        expires_at?: string;
+        details?: { parameter_size?: string; quantization_level?: string };
+      }>;
+    };
+    return (data.models ?? []).map((m) => {
+      const sizeBytes = Number(m.size ?? 0);
+      const sizeVramBytes = Number(m.size_vram ?? 0);
+      return {
+        name: m.name || m.model || 'unknown',
+        sizeBytes,
+        sizeVramBytes,
+        gpuPercent: computeGpuPercent(sizeBytes, sizeVramBytes),
+        expiresAt: m.expires_at,
+        details: m.details
+          ? [m.details.parameter_size, m.details.quantization_level].filter(Boolean).join(' · ')
+          : undefined,
+      };
+    });
+  }
+
+  async unloadModel(model?: string): Promise<{ unloaded: string[] }> {
     if (!this.enabled) {
-      throw new Error(
-        `Request rejected: Ollama backend "${this.id}" is disabled in backends.yaml.`
-      );
+      throw new Error(`Request rejected: Ollama backend "${this.id}" is disabled in backends.yaml.`);
+    }
+    const targets: string[] = [];
+    if (model && model.trim()) {
+      targets.push(model.trim());
+    } else {
+      const running = await this.listRunningModels();
+      targets.push(...running.map((m) => m.name));
+    }
+    if (targets.length === 0) {
+      return { unloaded: [] };
     }
 
+    const unloaded: string[] = [];
+    for (const target of targets) {
+      let response: Response;
+      try {
+        response = await fetch(`${this.endpoint}/api/generate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: target,
+            keep_alive: 0,
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(Math.min(this.timeoutMs, 15000)),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Request rejected: Failed to unload "${target}" from Ollama at ${this.endpoint} (${detail}).`
+        );
+      }
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        throw new Error(
+          `Request rejected by Ollama (${response.status}) when unloading "${target}": ${errText || response.statusText}`
+        );
+      }
+      unloaded.push(target);
+    }
+    return { unloaded };
+  }
+
+  private buildMessages(request: BackendGenerateRequest) {
     const contextSection =
       request.contextFiles.length > 0
         ? request.contextFiles
@@ -274,9 +614,9 @@ export class OllamaBackend implements LLMBackend {
             .join('\n\n')
         : '';
 
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    return [
       {
-        role: 'system',
+        role: 'system' as const,
         content: contextSection
           ? `${request.systemPrompt}\n\nStage Context Files:\n${contextSection}`
           : request.systemPrompt,
@@ -286,14 +626,94 @@ export class OllamaBackend implements LLMBackend {
         content: m.content,
       })),
       {
-        role: 'user',
+        role: 'user' as const,
         content: request.forceContinue
           ? `${request.prompt}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
           : request.prompt,
       },
     ];
+  }
 
+  private buildResult(
+    selectedModel: string,
+    output: string,
+    messages: Array<{ content: string }>,
+    numCtx: number,
+    stats: {
+      prompt_eval_count?: number;
+      prompt_eval_duration?: number;
+      eval_count?: number;
+      eval_duration?: number;
+      load_duration?: number;
+      total_duration?: number;
+    },
+    fallbackEvalMs?: number
+  ): BackendGenerateResult {
+    const trimmed = output.trim();
+    const hasWarning = /^WARNING:/i.test(trimmed);
+    const warningReason = hasWarning
+      ? trimmed.split('\n')[0].replace(/^WARNING:\s*/i, '').trim()
+      : undefined;
+
+    const promptTokens =
+      stats.prompt_eval_count ?? estimateTokenCount(messages.map((m) => m.content).join('\n'));
+    const completionTokens = stats.eval_count ?? estimateTokenCount(output);
+
+    const loadDurationMs =
+      stats.load_duration !== undefined ? Math.round(stats.load_duration / 1e6) : undefined;
+    const promptEvalDurationMs =
+      stats.prompt_eval_duration !== undefined
+        ? Math.round(stats.prompt_eval_duration / 1e6)
+        : undefined;
+    const evalDurationMs =
+      stats.eval_duration !== undefined
+        ? Math.round(stats.eval_duration / 1e6)
+        : fallbackEvalMs;
+    const totalDurationMs =
+      stats.total_duration !== undefined ? Math.round(stats.total_duration / 1e6) : undefined;
+
+    const tokensPerSecond =
+      evalDurationMs && evalDurationMs > 0
+        ? Number((completionTokens / (evalDurationMs / 1000)).toFixed(1))
+        : undefined;
+    const promptTokensPerSecond =
+      promptEvalDurationMs && promptEvalDurationMs > 0
+        ? Number((promptTokens / (promptEvalDurationMs / 1000)).toFixed(1))
+        : undefined;
+
+    return {
+      output,
+      hasWarning,
+      warningReason,
+      model: selectedModel,
+      backendId: this.id,
+      tokenUsage: {
+        promptTokens,
+        completionTokens,
+        totalTokens: promptTokens + completionTokens,
+        maxContextTokens: numCtx,
+      },
+      telemetry: {
+        tokensPerSecond,
+        promptTokensPerSecond,
+        loadDurationMs,
+        promptEvalDurationMs,
+        evalDurationMs,
+        totalDurationMs,
+      },
+    };
+  }
+
+  async generate(request: BackendGenerateRequest): Promise<BackendGenerateResult> {
+    if (!this.enabled) {
+      throw new Error(
+        `Request rejected: Ollama backend "${this.id}" is disabled in backends.yaml.`
+      );
+    }
+
+    const messages = this.buildMessages(request);
     const selectedModel = request.model || this.defaultModel;
+    const keepAlive = normalizeKeepAlive(request.keepAlive ?? this.defaultKeepAlive).apiValue;
     let response: Response;
     try {
       response = await fetch(`${this.endpoint}/api/chat`, {
@@ -303,6 +723,7 @@ export class OllamaBackend implements LLMBackend {
           model: selectedModel,
           messages,
           stream: false,
+          keep_alive: keepAlive,
           options: {
             temperature: request.temperature,
             num_ctx: request.numCtx,
@@ -328,34 +749,196 @@ export class OllamaBackend implements LLMBackend {
     const payload = (await response.json()) as {
       message?: { content?: string };
       prompt_eval_count?: number;
+      prompt_eval_duration?: number;
       eval_count?: number;
+      eval_duration?: number;
+      load_duration?: number;
+      total_duration?: number;
     };
 
-    const output = payload.message?.content ?? '';
-    const trimmed = output.trim();
-    const hasWarning = /^WARNING:/i.test(trimmed);
-    const warningReason = hasWarning
-      ? trimmed.split('\n')[0].replace(/^WARNING:\s*/i, '').trim()
-      : undefined;
+    return this.buildResult(
+      selectedModel,
+      payload.message?.content ?? '',
+      messages,
+      request.numCtx,
+      payload
+    );
+  }
 
-    const promptTokens =
-      payload.prompt_eval_count ??
-      estimateTokenCount(messages.map((m) => m.content).join('\n'));
-    const completionTokens = payload.eval_count ?? estimateTokenCount(output);
+  async generateStream(
+    request: BackendGenerateRequest,
+    onEvent: StreamCallback,
+    signal?: AbortSignal
+  ): Promise<BackendGenerateResult> {
+    if (!this.enabled) {
+      throw new Error(
+        `Request rejected: Ollama backend "${this.id}" is disabled in backends.yaml.`
+      );
+    }
 
-    return {
-      output,
-      hasWarning,
-      warningReason,
+    const startedAt = Date.now();
+    const messages = this.buildMessages(request);
+    const selectedModel = request.model || this.defaultModel;
+    const keepAlive = normalizeKeepAlive(request.keepAlive ?? this.defaultKeepAlive).apiValue;
+
+    onEvent({
+      type: 'status',
+      phase: 'checking',
+      message: `Checking loaded models on ${this.label}...`,
       model: selectedModel,
-      backendId: this.id,
-      tokenUsage: {
-        promptTokens,
-        completionTokens,
-        totalTokens: promptTokens + completionTokens,
-        maxContextTokens: request.numCtx,
-      },
-    };
+      elapsedMs: 0,
+    });
+
+    const running = await this.listRunningModels();
+    const alreadyLoaded = running.some(
+      (m) => m.name === selectedModel || m.name === `${selectedModel}:latest`
+    );
+    const otherLoaded = running.find(
+      (m) => m.name !== selectedModel && m.name !== `${selectedModel}:latest`
+    );
+
+    if (!alreadyLoaded) {
+      onEvent({
+        type: 'status',
+        phase: otherLoaded ? 'swapping' : 'loading',
+        message: otherLoaded
+          ? `Swapping model: unloading ${otherLoaded.name} and loading ${selectedModel}...`
+          : `Loading ${selectedModel} into memory...`,
+        model: selectedModel,
+        previousModel: otherLoaded?.name,
+        elapsedMs: Date.now() - startedAt,
+      });
+    } else {
+      onEvent({
+        type: 'status',
+        phase: 'prompt_eval',
+        message: `Evaluating prompt with ${selectedModel}...`,
+        model: selectedModel,
+        elapsedMs: Date.now() - startedAt,
+      });
+    }
+
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])
+      : AbortSignal.timeout(this.timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.endpoint}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: selectedModel,
+          messages,
+          stream: true,
+          keep_alive: keepAlive,
+          options: {
+            temperature: request.temperature,
+            num_ctx: request.numCtx,
+            num_predict: request.maxTokens,
+          },
+        }),
+        signal: combinedSignal,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Request rejected: Ollama backend at ${this.endpoint} is unresponsive (${detail}). Verify the remote machine is running Ollama and reachable.`
+      );
+    }
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `Request rejected by Ollama (${response.status}): ${errText || response.statusText}`
+      );
+    }
+
+    if (!response.body) {
+      throw new Error(`Request rejected: Ollama at ${this.endpoint} returned an empty stream.`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let assembled = '';
+    let tokenCount = 0;
+    let firstTokenAt: number | null = null;
+    let lastEmitAt = 0;
+    let finalStats: {
+      prompt_eval_count?: number;
+      prompt_eval_duration?: number;
+      eval_count?: number;
+      eval_duration?: number;
+      load_duration?: number;
+      total_duration?: number;
+    } = {};
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const chunk = JSON.parse(line) as {
+            error?: string;
+            message?: { content?: string };
+            done?: boolean;
+            prompt_eval_count?: number;
+            prompt_eval_duration?: number;
+            eval_count?: number;
+            eval_duration?: number;
+            load_duration?: number;
+            total_duration?: number;
+          };
+          if (chunk.error) {
+            throw new Error(`Request rejected by Ollama: ${chunk.error}`);
+          }
+          const delta = chunk.message?.content ?? '';
+          if (delta) {
+            const now = Date.now();
+            if (firstTokenAt === null) {
+              firstTokenAt = now;
+              onEvent({
+                type: 'status',
+                phase: 'generating',
+                message: `Generating with ${selectedModel}...`,
+                model: selectedModel,
+                elapsedMs: now - startedAt,
+              });
+            }
+            assembled += delta;
+            tokenCount += 1;
+            const genElapsedSec = Math.max(0.05, (now - firstTokenAt) / 1000);
+            const liveTps = Number((tokenCount / genElapsedSec).toFixed(1));
+            if (now - lastEmitAt >= 45 || tokenCount <= 2) {
+              lastEmitAt = now;
+              onEvent({
+                type: 'chunk',
+                delta,
+                text: assembled,
+                tokens: tokenCount,
+                tokensPerSecond: liveTps,
+                elapsedMs: now - startedAt,
+              });
+            }
+          }
+          if (chunk.done) {
+            finalStats = chunk;
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const fallbackEvalMs = firstTokenAt !== null ? Math.max(10, Date.now() - firstTokenAt) : undefined;
+    return this.buildResult(selectedModel, assembled, messages, request.numCtx, finalStats, fallbackEvalMs);
   }
 }
 
@@ -363,16 +946,22 @@ export class BackendRegistry {
   private readonly backends = new Map<string, LLMBackend>();
   private readonly configErrors = new Map<string, string>();
   public readonly activeBackendId: string;
+  public readonly defaultKeepAlive: string;
 
   constructor(config: ParsedBackendsFile) {
     this.activeBackendId = config.active_backend || 'lorem_ipsum';
+    this.defaultKeepAlive = normalizeKeepAlive(config.defaults?.keep_alive).label;
 
     for (const [id, entry] of Object.entries(config.backends)) {
       try {
+        const entryWithFallback = {
+          ...entry,
+          keep_alive: entry.keep_alive ?? this.defaultKeepAlive,
+        };
         if (entry.type === 'lorem_ipsum') {
-          this.backends.set(id, new LoremIpsumBackend(id, entry));
+          this.backends.set(id, new LoremIpsumBackend(id, entryWithFallback));
         } else if (entry.type === 'ollama') {
-          this.backends.set(id, new OllamaBackend(id, entry));
+          this.backends.set(id, new OllamaBackend(id, entryWithFallback));
         }
       } catch (err) {
         this.configErrors.set(id, err instanceof Error ? err.message : String(err));
@@ -386,6 +975,7 @@ export class BackendRegistry {
           label: 'Lorem Ipsum (Testing Backend)',
           enabled: true,
           default_model: 'lorem-editorial-v1',
+          keep_alive: this.defaultKeepAlive,
         })
       );
     }
@@ -415,11 +1005,15 @@ export class BackendRegistry {
     for (const backend of this.backends.values()) {
       const health = await backend.healthCheck();
       let availableModels: BackendModelInfo[] = [];
+      let runningModels: LoadedModelInfo[] = [];
       let error = health.error;
 
       if (health.reachable) {
         try {
-          availableModels = await backend.listModels();
+          [availableModels, runningModels] = await Promise.all([
+            backend.listModels(),
+            backend.listRunningModels(),
+          ]);
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
         }
@@ -434,7 +1028,9 @@ export class BackendRegistry {
         reachable: health.reachable,
         endpoint: backend.endpoint,
         defaultModel: backend.defaultModel,
+        defaultKeepAlive: backend.defaultKeepAlive,
         availableModels,
+        runningModels,
         error,
       });
     }
@@ -448,13 +1044,16 @@ export class BackendRegistry {
         enabled: true,
         reachable: false,
         defaultModel: '',
+        defaultKeepAlive: this.defaultKeepAlive,
         availableModels: [],
+        runningModels: [],
         error: configError,
       });
     }
 
     return {
       activeBackendId: this.activeBackendId,
+      defaultKeepAlive: this.defaultKeepAlive,
       backends: entries,
     };
   }
