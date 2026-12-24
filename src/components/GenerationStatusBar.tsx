@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowLeftRight, Gauge, Loader2, Square } from 'lucide-react';
 import type { GenerationStreamPhase, GenerationTelemetry } from '../shared/types';
+import { MessageContent } from './MessageContent';
 
 export interface LiveStreamState {
   phase: GenerationStreamPhase;
@@ -104,9 +105,9 @@ export const GenerationStatusBar: React.FC<GenerationStatusBarProps> = ({
       {showPreview && stream.text && (
         <div
           data-testid={`${testId}-preview`}
-          className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 p-3 font-serif text-[14px] text-slate-900 dark:text-slate-100 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto"
+          className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/80 p-3 font-serif text-[14px] text-slate-900 dark:text-slate-100 leading-relaxed max-h-56 overflow-y-auto"
         >
-          {stream.text}
+          <MessageContent content={stream.text} />
         </div>
       )}
     </div>

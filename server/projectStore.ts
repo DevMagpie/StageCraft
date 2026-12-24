@@ -40,6 +40,12 @@ import {
   syncProjectAuthorship,
   updateRunAuthorshipExclusion,
 } from './authorship.ts';
+import {
+  extractGeneratedArtifacts,
+  getStepArtifactSpecs,
+  hydrateRunArtifacts,
+  writeRunArtifacts,
+} from './artifacts.ts';
 
 const STARTER_PROJECT = 'Harbor_Chronicle';
 
@@ -540,8 +546,11 @@ export async function listProjectContextFiles(
       if (!entry.isFile()) continue;
 
       if (insideRunFolder) {
-        // Only surface primary text output files from run folders (skip internal metadata noise)
-        if (entry.name !== 'output.md') continue;
+        // Surface output.md and generated artifacts/* from run folders (skip internal metadata noise)
+        const isRunArtifact =
+          relPath.includes('/artifacts/') &&
+          ['.md', '.txt', '.yaml', '.yml', '.json'].includes(path.extname(entry.name).toLowerCase());
+        if (entry.name !== 'output.md' && !isRunArtifact) continue;
       } else {
         const ext = path.extname(entry.name).toLowerCase();
         if (!['.md', '.txt', '.yaml', '.yml', '.json'].includes(ext)) continue;
@@ -869,6 +878,11 @@ export async function listToolRuns(
           totalTokens: 0,
           maxContextTokens: 4096,
         },
+        telemetry: meta.telemetry,
+        artifacts: await hydrateRunArtifacts(
+          projectDir,
+          Array.isArray(meta.artifacts) ? meta.artifacts : undefined
+        ),
       });
     } catch {
       // Skip incomplete folder
@@ -906,17 +920,35 @@ export async function saveToolRun(
   const runDir = assertPathInside(toolDir, path.join(toolDir, String(runIndex)));
   await fs.mkdir(runDir, { recursive: true });
 
+  const specs = getStepArtifactSpecs(rawToolId, prefix);
+  let artifactRecords = record.artifacts;
+  if (specs.length > 0 && !record.hasWarning && record.output.trim().length > 0) {
+    const extracted = extractGeneratedArtifacts(record.output, specs);
+    artifactRecords = await writeRunArtifacts({
+      projectDir,
+      runDir,
+      artifacts: extracted,
+    });
+  }
+
   const fullRecord: SavedRunRecord = {
     ...record,
     runIndex,
     folderName: `${folderName}/${runIndex}`,
+    ...(artifactRecords && artifactRecords.length > 0 ? { artifacts: artifactRecords } : {}),
   };
 
   const outputPath = path.join(runDir, 'output.md');
   const previousText = await fs.readFile(outputPath, 'utf8').catch(() => '');
   const { output: _ignored, ...metaWithoutOutput } = fullRecord;
+  const serializedMeta = {
+    ...metaWithoutOutput,
+    ...(metaWithoutOutput.artifacts
+      ? { artifacts: metaWithoutOutput.artifacts.map(({ content: _c, ...rest }) => rest) }
+      : {}),
+  };
   await fs.writeFile(outputPath, record.output, 'utf8');
-  await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(metaWithoutOutput), 'utf8');
+  await fs.writeFile(path.join(runDir, 'meta.yaml'), YAML.stringify(serializedMeta), 'utf8');
 
   const isManualAuthorRun = record.prompt.startsWith('[Author-written');
   await recordFileAuthorshipUpdate({
@@ -932,8 +964,13 @@ export async function saveToolRun(
     excludedFromTotals: record.status === 'rejected',
   });
 
+  const hydratedArtifacts = await hydrateRunArtifacts(projectDir, fullRecord.artifacts);
+
   return {
-    run: fullRecord,
+    run: {
+      ...fullRecord,
+      ...(hydratedArtifacts.length > 0 ? { artifacts: hydratedArtifacts } : {}),
+    },
     relativeToProject: path.relative(projectDir, runDir),
   };
 }
@@ -960,6 +997,19 @@ export async function updateToolRunStatus(
   const meta = (YAML.parse(metaRaw) ?? {}) as SavedRunRecord;
 
   const finalOutput = editedOutput !== undefined ? editedOutput : currentOutput;
+
+  // If the user edited the output and saved, re-extract run artifacts so promotions match the edit
+  let nextArtifacts = meta.artifacts;
+  const specs = getStepArtifactSpecs(rawToolId, prefix);
+  if (editedOutput !== undefined && specs.length > 0 && finalOutput.trim().length > 0) {
+    const extracted = extractGeneratedArtifacts(finalOutput, specs);
+    nextArtifacts = await writeRunArtifacts({
+      projectDir,
+      runDir,
+      artifacts: extracted,
+    });
+  }
+
   const updatedMeta: Omit<SavedRunRecord, 'output'> = {
     ...meta,
     runIndex,
@@ -967,6 +1017,9 @@ export async function updateToolRunStatus(
     status,
     upwardWarning: upwardWarning ?? meta.upwardWarning,
     updatedAt: new Date().toISOString(),
+    ...(nextArtifacts && nextArtifacts.length > 0
+      ? { artifacts: nextArtifacts.map(({ content: _c, ...rest }) => rest) }
+      : {}),
   };
 
   const outputPath = path.join(runDir, 'output.md');
@@ -996,8 +1049,14 @@ export async function updateToolRunStatus(
     });
   }
 
+  const hydratedArtifacts = await hydrateRunArtifacts(projectDir, updatedMeta.artifacts);
+
   return {
-    run: { ...updatedMeta, output: finalOutput },
+    run: {
+      ...updatedMeta,
+      ...(hydratedArtifacts.length > 0 ? { artifacts: hydratedArtifacts } : {}),
+      output: finalOutput,
+    },
     relativeToProject: path.relative(projectDir, runDir),
   };
 }

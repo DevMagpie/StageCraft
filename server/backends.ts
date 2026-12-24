@@ -320,7 +320,99 @@ export class LoremIpsumBackend implements LLMBackend {
       const continuationTag = request.forceContinue ? ' (Continued upon author directive)' : '';
       const heading = `### Draft Output${continuationTag}`;
       const promptEcho = `> Prompt focus: ${request.prompt.trim().slice(0, 140)}`;
-      output = `${heading}\n\n${promptEcho}\n\n${body}\n\n*${contextSummary}*`;
+
+      // Detect required handoff artifacts declared by the step instruction contract
+      const artifactBlocks: string[] = [];
+      const reqSectionIdx = request.systemPrompt.indexOf('Required Handoff Artifacts');
+      if (reqSectionIdx !== -1) {
+        const section = request.systemPrompt.slice(reqSectionIdx);
+        const lineRe = /^-\s+([A-Za-z0-9._-]+)\s+\((markdown|yaml|text),\s+for\s+([^)]+)\):\s*(.*)$/gm;
+        let m: RegExpExecArray | null;
+        while ((m = lineRe.exec(section)) !== null) {
+          const [, fileName, format, downstream, desc] = m;
+          const cleanFocus = request.prompt.trim().replace(/\s+/g, ' ').slice(0, 140);
+          let blockBody = '';
+          if (fileName === 'story_beats.yaml') {
+            blockBody = [
+              'beats:',
+              '  - index: 0',
+              '    title: "Opening Grounding Beat"',
+              `    intent: "Establish immediate scene pressure around: ${cleanFocus.replace(/"/g, "'")}"`,
+              '    activeCharacters:',
+              '      - "Maren Solis"',
+              '    cues:',
+              '      - "salt air"',
+              '      - "low brass light"',
+              '    targetWords: 180',
+              '  - index: 1',
+              '    title: "Escalating Discovery Beat"',
+              '    intent: "Surface the core obstacle and sharpen character tension without premature resolution."',
+              '    activeCharacters:',
+              '      - "Maren Solis"',
+              '      - "Capt. Tomas Vane"',
+              '    cues:',
+              '      - "clipped pause"',
+              '      - "ledger entry"',
+              '    targetWords: 200',
+              '  - index: 2',
+              '    title: "Closing Turn Beat"',
+              '    intent: "End on a concrete yes-but outcome that hands off cleanly to the next scene."',
+              '    activeCharacters:',
+              '      - "Maren Solis"',
+              '    cues:',
+              '      - "distant foghorn"',
+              '      - "locked chart drawer"',
+              '    targetWords: 190',
+            ].join('\n');
+          } else if (format === 'yaml') {
+            blockBody = [
+              `artifact: "${fileName}"`,
+              `downstream_layers: [${downstream.split(',').map((d) => `"${d.trim()}"`).join(', ')}]`,
+              `focus: "${cleanFocus.replace(/"/g, "'")}"`,
+              'status: "draft"',
+              'entries:',
+              `  - id: "${fileName.replace(/\W+/g, '_')}_01"`,
+              `    summary: "${(desc || 'Primary handoff entry').replace(/"/g, "'")}"`,
+              '    continuity_note: "Aligned with attached upstream context."',
+              `  - id: "${fileName.replace(/\W+/g, '_')}_02"`,
+              '    summary: "Secondary milestone or detail queued for downstream expansion."',
+              '    continuity_note: "Verify against sibling stage notes before finalizing."',
+            ].join('\n');
+          } else {
+            blockBody = [
+              `# ${fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}`,
+              '',
+              `> Handoff target: ${downstream}`,
+              `> Focus: ${cleanFocus}`,
+              '',
+              body,
+              '',
+              `## Next-Layer Handoff Notes`,
+              `- ${desc || 'Carry forward core facts and tone constraints to the next layer.'}`,
+              `- ${contextSummary}`,
+            ].join('\n');
+          }
+          artifactBlocks.push(`\`\`\`artifact:${fileName}\n${blockBody}\n\`\`\``);
+        }
+      }
+
+      const assembledOutput =
+        artifactBlocks.length > 0
+          ? `${heading}\n\n${promptEcho}\n\n${body}\n\n${artifactBlocks.join('\n\n')}\n\n*${contextSummary}*`
+          : `${heading}\n\n${promptEcho}\n\n${body}\n\n*${contextSummary}*`;
+
+      if (promptLower.includes('[think]')) {
+        const thinkBlock = [
+          '<think>',
+          `Considering the author’s prompt: "${request.prompt.trim().slice(0, 120)}".`,
+          `Checking attached context (${request.contextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
+          'Structuring the visible response and any required handoff artifacts separately from these reasoning notes.',
+          '</think>',
+        ].join('\n');
+        output = `${thinkBlock}\n\n${assembledOutput}`;
+      } else {
+        output = assembledOutput;
+      }
     }
 
     const promptText = [

@@ -1001,4 +1001,416 @@ test('instruction helpers resolve defaults per AI tool, compose Base + Task in o
   assert.throws(() => validateInstructionOverride('x'.repeat(MAX_INSTRUCTION_CHARS + 1)));
 });
 
+test('every layer (Root, St_0–St_12, St_Diag) and every Sp_* step has a distinct layer-specific default task instruction', async () => {
+  const { LAYER_TASK_INSTRUCTIONS, resolveDefaultTaskInstruction } = await import('./instructions');
+  const { DEFAULT_REGISTRY } = await import('./registry');
 
+  const layerPaths: Array<{ layerId: string; stagePath: string }> = [
+    { layerId: 'Root', stagePath: '' },
+    { layerId: 'St_0', stagePath: 'St_0/0' },
+    { layerId: 'St_1', stagePath: 'St_0/0/St_1/0' },
+    { layerId: 'St_2', stagePath: 'St_0/0/St_1/0/St_2/0' },
+    { layerId: 'St_3', stagePath: 'St_0/0/St_1/0/St_3/0' },
+    { layerId: 'St_4', stagePath: 'St_0/0/St_1/0/St_4/0' },
+    { layerId: 'St_5', stagePath: 'St_0/0/St_1/0/St_4/0/St_5/0' },
+    { layerId: 'St_6', stagePath: 'St_0/0/St_1/0/St_4/0/St_6/0' },
+    { layerId: 'St_7', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0' },
+    { layerId: 'St_8', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_8/0' },
+    { layerId: 'St_9', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_9/0' },
+    { layerId: 'St_10', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0' },
+    { layerId: 'St_11', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_11/0' },
+    { layerId: 'St_12', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0' },
+    { layerId: 'St_Diag', stagePath: 'St_Diag/0' },
+  ];
+
+  // Ensure registry stages (excluding St_Gen) are all represented in LAYER_TASK_INSTRUCTIONS
+  for (const stage of DEFAULT_REGISTRY.stages) {
+    if (stage.id === 'St_Gen') continue;
+    assert.ok(
+      LAYER_TASK_INSTRUCTIONS[stage.id],
+      `Missing layer default task instruction for ${stage.id}`
+    );
+  }
+
+  const seenSingle = new Set<string>();
+  const seenInteractive = new Set<string>();
+
+  for (const { layerId, stagePath } of layerPaths) {
+    const single = resolveDefaultTaskInstruction({
+      registry: DEFAULT_REGISTRY,
+      toolId: 'single_shot_ai',
+      prefix: 'To_',
+      stagePath,
+    });
+    assert.ok(single.taskInstruction.length > 40, `Expected meaningful single-shot default for ${layerId}`);
+    assert.ok(
+      single.taskSourceLabel.includes(layerId === 'Root' ? 'Project Root' : layerId),
+      `Expected layer label in single-shot source for ${layerId}, got: ${single.taskSourceLabel}`
+    );
+    assert.ok(!seenSingle.has(single.taskInstruction), `Duplicate single-shot default at ${layerId}`);
+    seenSingle.add(single.taskInstruction);
+
+    const interactive = resolveDefaultTaskInstruction({
+      registry: DEFAULT_REGISTRY,
+      toolId: 'interactive_notes_ai',
+      prefix: 'To_',
+      interactiveMode: true,
+      stagePath,
+    });
+    assert.ok(interactive.taskInstruction.length > 40, `Expected meaningful interactive default for ${layerId}`);
+    assert.ok(
+      interactive.taskSourceLabel.includes(layerId === 'Root' ? 'Project Root' : layerId),
+      `Expected layer label in interactive source for ${layerId}, got: ${interactive.taskSourceLabel}`
+    );
+    assert.ok(
+      !seenInteractive.has(interactive.taskInstruction),
+      `Duplicate interactive default at ${layerId}`
+    );
+    seenInteractive.add(interactive.taskInstruction);
+  }
+
+  // Every Sp_* step across the registry must include layer context and step label
+  for (const stage of DEFAULT_REGISTRY.stages) {
+    for (const step of stage.steps) {
+      const resolved = resolveDefaultTaskInstruction({
+        registry: DEFAULT_REGISTRY,
+        toolId: step.id,
+        prefix: 'Sp_',
+        stagePath: `${stage.id}/0`,
+      });
+      assert.ok(resolved.taskInstruction.length > 30, `Missing task instruction for step ${step.id}`);
+      assert.ok(
+        resolved.taskSourceLabel.includes(stage.id),
+        `Expected stage id ${stage.id} in source label for ${step.id}, got: ${resolved.taskSourceLabel}`
+      );
+      if (step.id === 'Sp_12_AssembleScene') {
+        assert.match(resolved.taskInstruction, /scene_assembled\.md/i);
+        assert.match(resolved.taskInstruction, /delta summary/i);
+      } else if (step.id === 'Sp_12_DraftBeat') {
+        assert.match(resolved.taskInstruction, /single assigned beat/i);
+      } else {
+        assert.ok(
+          resolved.taskInstruction.includes(`Layer: ${stage.id}`),
+          `Expected layer prefix for step ${step.id}`
+        );
+        assert.ok(
+          resolved.taskInstruction.includes(step.label),
+          `Expected step label in instruction for ${step.id}`
+        );
+      }
+    }
+  }
+});
+
+test('every Sp_* step defines handoff artifacts, extracts valid markdown/YAML, supports fallbacks, and promotes St_11 story_beats.yaml to St_12', async () => {
+  const YAML = (await import('yaml')).default;
+  const {
+    extractGeneratedArtifacts,
+    getStepArtifactSpecs,
+    promoteRunArtifacts,
+  } = await import('./artifacts');
+  const { resolveDefaultTaskInstruction } = await import('./instructions');
+  const { DEFAULT_REGISTRY } = await import('./registry');
+  const { LoremIpsumBackend } = await import('./backends');
+  const { loadSiblingBeats } = await import('./beatStore');
+  const { readAuthorshipManifest } = await import('./authorship');
+
+  const backend = new LoremIpsumBackend('lorem_ipsum', { enabled: true });
+
+  // 1. Every Sp_* step except Sp_12_DraftBeat has >=1 artifact contract & produces valid artifacts via LoremIpsumBackend
+  for (const stage of DEFAULT_REGISTRY.stages) {
+    for (const step of stage.steps) {
+      if (step.id === 'Sp_12_DraftBeat') continue;
+      const specs = getStepArtifactSpecs(step.id, 'Sp_');
+      assert.ok(specs.length >= 1, `Expected at least one artifact contract for ${step.id}`);
+      for (const spec of specs) {
+        assert.ok(spec.downstreamLayers.length >= 1, `Missing downstream target for ${spec.fileName}`);
+      }
+
+      const task = resolveDefaultTaskInstruction({
+        registry: DEFAULT_REGISTRY,
+        toolId: step.id,
+        prefix: 'Sp_',
+        stagePath: `${stage.id}/0`,
+      });
+      assert.ok(
+        task.taskInstruction.includes('Required Handoff Artifacts'),
+        `Expected artifact format prompt in ${step.id}`
+      );
+
+      const res = await backend.generate({
+        model: 'lorem-editorial-v1',
+        systemPrompt: task.taskInstruction,
+        contextFiles: [],
+        prompt: `Complete ${step.label} for Harbor Chronicle.`,
+        history: [],
+        temperature: 0.5,
+        numCtx: 4096,
+        maxTokens: 1024,
+      });
+      const extracted = extractGeneratedArtifacts(res.output, specs);
+      assert.equal(extracted.length, specs.length, `Artifact count mismatch for ${step.id}`);
+      for (const item of extracted) {
+        assert.equal(
+          item.fallbackGenerated,
+          false,
+          `Expected explicit fenced block for ${step.id}/${item.spec.fileName}`
+        );
+        if (item.spec.format === 'yaml') {
+          const parsed = YAML.parse(item.content);
+          assert.ok(parsed && typeof parsed === 'object', `Invalid YAML for ${step.id}/${item.spec.fileName}`);
+        }
+      }
+    }
+  }
+
+  // 2. Fallback extraction when a model omits fenced artifact blocks
+  const beatSpecs = getStepArtifactSpecs('Sp_11_GenerateBeats', 'Sp_');
+  const fallbackBeats = extractGeneratedArtifacts(
+    '1. Foggy Approach: Maren climbs the basalt pier steps.\n2. Drum Spike: Hydrophone stylus catches a triple pulse.',
+    beatSpecs
+  );
+  assert.equal(fallbackBeats.length, 1);
+  assert.equal(fallbackBeats[0].fallbackGenerated, true);
+  const parsedFallbackBeats = YAML.parse(fallbackBeats[0].content) as { beats: Array<{ title: string }> };
+  assert.equal(parsedFallbackBeats.beats.length, 2);
+  assert.equal(parsedFallbackBeats.beats[0].title, 'Foggy Approach');
+
+  // 3. End-to-end save, context listing, authorship accounting, and St_11 -> St_12 promotion
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-artifacts-'));
+  try {
+    await createProject(tmpDir, 'ArtifactBook', true);
+    const st11Path = 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_11/0';
+    const st12Path = 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0';
+    const now = new Date().toISOString();
+
+    const warningRun = await saveToolRun(tmpDir, 'ArtifactBook', st11Path, 'Sp_11_GenerateBeats', 'Sp_', {
+      toolId: 'Sp_11_GenerateBeats',
+      prefix: 'Sp_',
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: '[warn] Check beats',
+      output: 'WARNING: Missing scene goal.',
+      hasWarning: true,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 10, completionTokens: 10, totalTokens: 20, maxContextTokens: 4096 },
+    });
+    assert.equal(warningRun.run.artifacts, undefined, 'Warning-paused runs must not emit incomplete artifacts');
+
+    const beatTask = resolveDefaultTaskInstruction({
+      registry: DEFAULT_REGISTRY,
+      toolId: 'Sp_11_GenerateBeats',
+      prefix: 'Sp_',
+      stagePath: st11Path,
+    });
+    const gen = await backend.generate({
+      model: 'lorem-editorial-v1',
+      systemPrompt: beatTask.taskInstruction,
+      contextFiles: [],
+      prompt: 'Break the lantern harbor confrontation into beats.',
+      history: [],
+      temperature: 0.5,
+      numCtx: 4096,
+      maxTokens: 1024,
+    });
+
+    const savedRun = await saveToolRun(tmpDir, 'ArtifactBook', st11Path, 'Sp_11_GenerateBeats', 'Sp_', {
+      toolId: 'Sp_11_GenerateBeats',
+      prefix: 'Sp_',
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Break the lantern harbor confrontation into beats.',
+      output: gen.output,
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: gen.tokenUsage,
+    });
+
+    assert.equal(savedRun.run.artifacts?.length, 1);
+    const beatArt = savedRun.run.artifacts![0];
+    assert.equal(beatArt.fileName, 'story_beats.yaml');
+    assert.equal(beatArt.promoted, false);
+    assert.ok(beatArt.content?.includes('Opening Grounding Beat'));
+
+    // Run artifact is immediately attachable downstream via context-files
+    const ctxEntries = await listProjectContextFiles(tmpDir, 'ArtifactBook');
+    assert.ok(
+      ctxEntries.some((e) => e.relativePath === beatArt.runRelativePath),
+      'Expected run artifact to appear in context file picker'
+    );
+
+    // Promote artifact into St_11/0/story_beats.yaml -> sibling St_12/0 picks it up
+    const promoted = await promoteRunArtifacts({
+      projectsDir: tmpDir,
+      projectName: 'ArtifactBook',
+      stagePath: st11Path,
+      toolId: 'Sp_11_GenerateBeats',
+      prefix: 'Sp_',
+      runIndex: savedRun.run.runIndex,
+    });
+    assert.deepEqual(promoted.promotedFiles, [`${st11Path}/story_beats.yaml`]);
+    assert.equal(promoted.run.artifacts?.[0].promoted, true);
+
+    const siblingBeats = await loadSiblingBeats(tmpDir, 'ArtifactBook', st12Path);
+    assert.equal(siblingBeats.beatsSourcePath, `${st11Path}/story_beats.yaml`);
+    assert.equal(siblingBeats.beats[0].title, 'Opening Grounding Beat');
+
+    // Authorship sidecar tracks promoted stage file as AI and excludes immutable run /artifacts/ copy
+    const manifest = await readAuthorshipManifest(tmpDir, 'ArtifactBook');
+    assert.equal(manifest?.files[`${st11Path}/story_beats.yaml`]?.origin, 'ai');
+    assert.equal(manifest?.files[beatArt.runRelativePath], undefined);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('think tags parse and fold cleanly, stay in chat logs/output.md, and are stripped from all artifacts and assembled prose', async () => {
+  const { hasThinkTags, parseThinkSegments, stripThinkTags } = await import('../src/shared/thinkTags');
+  const { extractGeneratedArtifacts, getStepArtifactSpecs } = await import('./artifacts');
+  const { LoremIpsumBackend } = await import('./backends');
+  const { assembleSceneProse, writeBeatRun } = await import('./beatStore');
+
+  // 1. Parser handles multiple, case-insensitive, multiline, and unclosed trailing blocks
+  const sample =
+    '<think>\nFirst step:\ncheck tone.\n</think>\nOpening line.\n<THINK>Second thought.</THINK>\nClosing line.\n<think>Still streaming...';
+  assert.equal(hasThinkTags(sample), true);
+  assert.equal(hasThinkTags('Plain text only.'), false);
+
+  const segments = parseThinkSegments(sample);
+  assert.deepEqual(
+    segments.map((s) => ({ type: s.type, unclosed: Boolean(s.unclosed) })),
+    [
+      { type: 'think', unclosed: false },
+      { type: 'text', unclosed: false },
+      { type: 'think', unclosed: false },
+      { type: 'text', unclosed: false },
+      { type: 'think', unclosed: true },
+    ]
+  );
+  assert.equal(segments[0].content, 'First step:\ncheck tone.');
+  assert.equal(segments[4].content, 'Still streaming...');
+  assert.equal(stripThinkTags(sample), 'Opening line.\n\nClosing line.');
+
+  // 2. extractGeneratedArtifacts strips decoy fenced artifact inside <think> and nested <think> inside real artifact
+  const specs = getStepArtifactSpecs('Sp_0_PremiseInterview', 'Sp_');
+  const trickyOutput = [
+    '<think>',
+    'Drafting ideas first.',
+    '```artifact:premise.md',
+    'DECOY SHOULD NEVER BE EMITTED',
+    '```',
+    '</think>',
+    '```artifact:premise.md',
+    '# Premise',
+    '<think>internal note inside fence</think>',
+    'A storm-battered harbor hides a drowned telegraph.',
+    '```',
+  ].join('\n');
+
+  const extracted = extractGeneratedArtifacts(trickyOutput, specs);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].fallbackGenerated, false);
+  assert.ok(!extracted[0].content.includes('DECOY'));
+  assert.ok(!extracted[0].content.includes('internal note'));
+  assert.ok(!extracted[0].content.toLowerCase().includes('<think'));
+  assert.ok(extracted[0].content.includes('drowned telegraph'));
+
+  // Fallback extraction also strips <think> blocks
+  const fallbackOnly = extractGeneratedArtifacts(
+    '<think>Hidden reasoning only.</think>\nReal premise prose.',
+    specs
+  );
+  assert.equal(fallbackOnly[0].fallbackGenerated, true);
+  assert.ok(!fallbackOnly[0].content.includes('Hidden reasoning'));
+  assert.ok(fallbackOnly[0].content.includes('Real premise prose.'));
+
+  // 3. LoremIpsumBackend emits <think> when prompted with [think]; saveToolRun preserves in chat log while stripping artifact
+  const backend = new LoremIpsumBackend('lorem_ipsum', { enabled: true });
+  const gen = await backend.generate({
+    model: 'lorem-editorial-v1',
+    systemPrompt: 'Premise Interview',
+    contextFiles: [],
+    prompt: 'Clarify the harbor tone. [think]',
+    history: [],
+    temperature: 0.5,
+    numCtx: 4096,
+    maxTokens: 1024,
+  });
+  assert.equal(hasThinkTags(gen.output), true);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-think-'));
+  try {
+    await createProject(tmpDir, 'ThinkBook', true);
+    const now = new Date().toISOString();
+    const st0Path = 'St_0/0';
+    const saved = await saveToolRun(tmpDir, 'ThinkBook', st0Path, 'Sp_0_PremiseInterview', 'Sp_', {
+      toolId: 'Sp_0_PremiseInterview',
+      prefix: 'Sp_',
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Clarify the harbor tone. [think]',
+      output: gen.output,
+      hasWarning: false,
+      contextFiles: [],
+      messages: [
+        { role: 'user', content: 'Clarify the harbor tone. [think]', timestamp: now },
+        { role: 'assistant', content: gen.output, timestamp: now },
+      ],
+      tokenUsage: gen.tokenUsage,
+    });
+
+    // Chat log & output.md keep <think>
+    const savedRunDir = path.join(tmpDir, 'ThinkBook', saved.relativeToProject);
+    const rawOutput = await fs.readFile(path.join(savedRunDir, 'output.md'), 'utf8');
+    assert.equal(hasThinkTags(rawOutput), true);
+    assert.equal(hasThinkTags(saved.run.messages[1].content), true);
+
+    // Extracted artifact file on disk strips <think>
+    assert.ok(saved.run.artifacts && saved.run.artifacts.length >= 1);
+    const artDisk = await fs.readFile(
+      path.join(savedRunDir, 'artifacts', saved.run.artifacts[0].fileName),
+      'utf8'
+    );
+    assert.equal(hasThinkTags(artDisk), false);
+    assert.equal(hasThinkTags(saved.run.artifacts[0].content ?? ''), false);
+
+    // 4. St_12 assembleSceneProse strips <think> from scene_assembled.md while keeping it in beat output.md
+    const st12Path = 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0';
+    const beatSave = await writeBeatRun(tmpDir, 'ThinkBook', st12Path, 0, {
+      status: 'accepted',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'Draft beat 0 [think]',
+      output: '<think>Consider pacing and cold harbor light.</think>\nSalt crusted the brass railing.',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [],
+      tokenUsage: { promptTokens: 10, completionTokens: 20, totalTokens: 30, maxContextTokens: 4096 },
+    });
+    const rawBeatOutput = await fs.readFile(
+      path.join(tmpDir, 'ThinkBook', beatSave.relativeToProject, 'output.md'),
+      'utf8'
+    );
+    assert.equal(hasThinkTags(rawBeatOutput), true);
+
+    const assembled = await assembleSceneProse(tmpDir, 'ThinkBook', st12Path);
+    assert.equal(hasThinkTags(assembled.assembledProse), false);
+    assert.ok(!assembled.assembledProse.includes('Consider pacing'));
+    assert.ok(assembled.assembledProse.includes('Salt crusted the brass railing.'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

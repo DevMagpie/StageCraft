@@ -225,6 +225,7 @@ export function shouldTrackFile(relPosixPath: string): boolean {
   if (relPosixPath.startsWith('.git/') || relPosixPath === '.git') return false;
   if (base.startsWith('Ov_')) return false;
   if (base === 'meta.yaml') return false;
+  if (relPosixPath.includes('/artifacts/')) return false;
   const ext = path.posix.extname(base).toLowerCase();
   return ext === '.md' || ext === '.markdown' || ext === '.yaml' || ext === '.yml' || ext === '.txt';
 }

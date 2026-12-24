@@ -291,6 +291,35 @@ export type GenerationStreamEvent =
       elapsedMs?: number;
     };
 
+export type ArtifactFormat = 'markdown' | 'yaml' | 'text';
+
+export interface ArtifactSpec {
+  fileName: string;
+  label: string;
+  format: ArtifactFormat;
+  description: string;
+  downstreamLayers: string[]; // e.g. ['St_1'] or ['St_12']
+  primary?: boolean;
+}
+
+export interface RunArtifactRecord {
+  fileName: string;
+  label: string;
+  format: ArtifactFormat;
+  description: string;
+  downstreamLayers: string[];
+  primary?: boolean;
+  /** Relative path to the immutable copy inside the run folder (e.g. Sp_11_GenerateBeats/0/artifacts/story_beats.yaml) */
+  runRelativePath: string;
+  /** Relative path inside the project when promoted to the stage folder (e.g. St_0/0/.../St_11/0/story_beats.yaml) */
+  stageRelativePath?: string;
+  promoted: boolean;
+  promotedAt?: string;
+  sizeBytes: number;
+  content?: string;
+  fallbackGenerated?: boolean;
+}
+
 export interface InstructionDefaults {
   toolId: string;
   toolLabel: string;
@@ -298,6 +327,7 @@ export interface InstructionDefaults {
   baseSourceLabel: string;
   taskInstruction: string;
   taskSourceLabel: string;
+  expectedArtifacts?: ArtifactSpec[];
 }
 
 export interface ContextBreakdown {
@@ -359,6 +389,7 @@ export interface SavedRunRecord {
     maxContextTokens: number;
   };
   telemetry?: GenerationTelemetry;
+  artifacts?: RunArtifactRecord[];
 }
 
 export interface BeatDefinition {

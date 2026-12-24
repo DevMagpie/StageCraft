@@ -331,13 +331,36 @@ export const api = {
       output?: string;
     }
   ) =>
-    requestJson<{ run: SavedRunRecord; commitSuggestion: GitCommitSuggestion }>(
+    requestJson<{
+      run: SavedRunRecord;
+      promotedFiles?: string[];
+      commitSuggestion: GitCommitSuggestion;
+    }>(
       `/api/projects/${encodeURIComponent(projectName)}/runs/${runIndex}`,
       {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }
     ),
+
+  promoteRunArtifacts: (
+    projectName: string,
+    runIndex: number,
+    payload: {
+      stagePath: string;
+      toolId: string;
+      prefix: 'To_' | 'Sp_';
+      fileName?: string;
+    }
+  ) =>
+    requestJson<{
+      run: SavedRunRecord;
+      promotedFiles: string[];
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/runs/${runIndex}/artifacts/promote`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   dismissRunWarning: (
     projectName: string,

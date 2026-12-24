@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bot,
   Check,
   Edit3,
   FileText,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  User,
   X,
   XCircle,
 } from 'lucide-react';
@@ -26,6 +28,7 @@ import type {
 } from '../shared/types';
 import { ContextFilesPicker } from './ContextFilesPicker';
 import { InstructionsPanel } from './InstructionsPanel';
+import { MessageContent } from './MessageContent';
 import {
   formatTelemetrySummary,
   GenerationStatusBar,
@@ -970,8 +973,8 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
                         {(partialBeatTimeout.elapsedMs / 1000).toFixed(1)}s
                       </span>
                     </div>
-                    <div className="rounded border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3 max-h-56 overflow-y-auto font-serif text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
-                      {partialBeatTimeout.text}
+                    <div className="rounded border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3 max-h-56 overflow-y-auto font-serif text-[14px] leading-relaxed text-slate-900 dark:text-slate-100">
+                      <MessageContent content={partialBeatTimeout.text} />
                     </div>
                     <div className="flex items-center justify-end gap-2">
                       <button
@@ -1032,14 +1035,70 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
                       </button>
                     </div>
                   </div>
-                ) : displayedRun ? (
-                  <div
-                    data-testid={`beat-prose-${idx}`}
-                    className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap"
-                  >
-                    {displayedRun.output}
-                  </div>
-                ) : (
+                ) : displayedRun ? (() => {
+                  const isHumanBeat =
+                    displayedRun.backend === 'manual' ||
+                    displayedRun.prompt.startsWith('[Author-written');
+                  const customDirective =
+                    !isHumanBeat && displayedRun.prompt.trim()
+                      ? displayedRun.prompt.trim()
+                      : null;
+
+                  return (
+                    <div className="space-y-2">
+                      {customDirective && (
+                        <div
+                          data-testid={`beat-prompt-human-${idx}`}
+                          className="rounded-md border border-blue-200/80 dark:border-blue-900/70 border-l-4 border-l-blue-500 bg-blue-50/60 dark:bg-blue-950/25 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 space-y-1"
+                        >
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                            <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Human (Author) Directive</span>
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed">
+                            {customDirective}
+                          </div>
+                        </div>
+                      )}
+                      <div
+                        data-testid={`beat-prose-${idx}`}
+                        className={`rounded-md border border-l-4 overflow-hidden ${
+                          isHumanBeat
+                            ? 'border-blue-200 dark:border-blue-900/70 border-l-blue-500 bg-blue-50/40 dark:bg-blue-950/20'
+                            : 'border-slate-200 dark:border-slate-800 border-l-slate-400 dark:border-l-slate-600 bg-slate-50/70 dark:bg-slate-950/60'
+                        }`}
+                      >
+                        <div
+                          className={`flex items-center justify-between gap-2 px-3 py-1.5 border-b text-[11px] font-semibold ${
+                            isHumanBeat
+                              ? 'border-blue-200/70 dark:border-blue-900/50 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            {isHumanBeat ? (
+                              <>
+                                <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>Human (Author) Output</span>
+                              </>
+                            ) : (
+                              <>
+                                <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span>AI Response ({displayedRun.model})</span>
+                              </>
+                            )}
+                          </span>
+                          <span className="font-mono text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                            Run #{displayedRun.runIndex}
+                          </span>
+                        </div>
+                        <div className="p-3.5 font-serif text-[15px] text-slate-900 dark:text-slate-100">
+                          <MessageContent content={displayedRun.output} />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : (
                   <div className="rounded-md border border-dashed border-slate-200 dark:border-slate-800 px-3.5 py-4 text-xs text-slate-500 dark:text-slate-400">
                     Not drafted yet. Draft with AI or write this beat manually before continuing.
                   </div>

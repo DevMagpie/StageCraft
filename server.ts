@@ -25,6 +25,7 @@ import {
   overrideFileAuthorshipOrigin,
   syncProjectAuthorship,
 } from './server/authorship.ts';
+import { promoteRunArtifacts } from './server/artifacts.ts';
 import { calculateContextBreakdown } from './server/contextBudget.ts';
 import {
   buildInstructionDefaults,
@@ -491,6 +492,7 @@ async function createApp() {
         prefix,
         interactiveMode,
         isBeatProse,
+        stagePath,
       });
       res.json({ instructions });
     } catch (err) {
@@ -621,6 +623,7 @@ async function createApp() {
         registry: registryConfig,
         toolId,
         prefix,
+        stagePath,
       });
       const effectiveBaseInstruction =
         baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
@@ -783,6 +786,7 @@ async function createApp() {
         registry: registryConfig,
         toolId,
         prefix,
+        stagePath,
       });
       const effectiveBaseInstruction =
         baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
@@ -932,16 +936,73 @@ async function createApp() {
         editedOutput
       );
 
+      let finalRun = updated.run;
+      let promotedFiles: string[] = [];
+      if (status === 'accepted' && (updated.run.artifacts?.length ?? 0) > 0) {
+        const promo = await promoteRunArtifacts({
+          projectsDir: PROJECTS_DIR,
+          projectName: req.params.name,
+          stagePath,
+          toolId,
+          prefix,
+          runIndex,
+        });
+        finalRun = promo.run;
+        promotedFiles = promo.promotedFiles;
+      }
+
       const scopeLabel = stagePath || 'Project Root';
       const verb =
         status === 'accepted' ? 'Accept' : status === 'rejected' ? 'Reject' : 'Update';
 
       res.json({
-        run: updated.run,
+        run: finalRun,
+        promotedFiles,
         commitSuggestion: {
-          recommendedMessage: `${verb} ${updated.run.folderName} in ${scopeLabel}`,
-          summary: `${verb}ed output preserved at ${updated.relativeToProject}`,
-          changedPaths: [updated.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
+          recommendedMessage: `${verb} ${finalRun.folderName} in ${scopeLabel}`,
+          summary:
+            promotedFiles.length > 0
+              ? `${verb}ed output and promoted ${promotedFiles.length} handoff artifact(s) to ${scopeLabel}`
+              : `${verb}ed output preserved at ${updated.relativeToProject}`,
+          changedPaths: [updated.relativeToProject, ...promotedFiles, AUTHORSHIP_SIDECAR_FILE],
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/runs/:runIndex/artifacts/promote', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const toolId = String(req.body?.toolId ?? 'single_shot_ai');
+      const prefix: 'To_' | 'Sp_' = req.body?.prefix === 'Sp_' ? 'Sp_' : 'To_';
+      const fileName =
+        typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+          ? req.body.fileName.trim()
+          : undefined;
+      const runIndex = Number(req.params.runIndex);
+
+      const promo = await promoteRunArtifacts({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        toolId,
+        prefix,
+        runIndex,
+        fileName,
+      });
+
+      const scopeLabel = stagePath || 'Project Root';
+      res.json({
+        run: promo.run,
+        promotedFiles: promo.promotedFiles,
+        commitSuggestion: {
+          recommendedMessage: `Promote ${
+            fileName || `${promo.promotedFiles.length} artifact(s)`
+          } from ${promo.run.folderName} to ${scopeLabel}`,
+          summary: `Handed off ${promo.promotedFiles.join(', ')} into ${scopeLabel}`,
+          changedPaths: [promo.relativeRunDir, ...promo.promotedFiles, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {
@@ -1049,6 +1110,7 @@ async function createApp() {
         toolId: 'Sp_12_DraftBeat',
         prefix: 'Sp_',
         isBeatProse: true,
+        stagePath,
       });
       const effectiveBaseInstruction =
         baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
@@ -1194,6 +1256,7 @@ async function createApp() {
         toolId: 'Sp_12_DraftBeat',
         prefix: 'Sp_',
         isBeatProse: true,
+        stagePath,
       });
       const effectiveBaseInstruction =
         baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');

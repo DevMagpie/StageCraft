@@ -22,6 +22,7 @@ import {
   recordFileAuthorshipUpdate,
   updateRunAuthorshipExclusion,
 } from './authorship.ts';
+import { stripThinkTags } from '../src/shared/thinkTags.ts';
 
 const BEAT_TOOL_FOLDER = 'Sp_12_DraftBeat';
 
@@ -597,7 +598,12 @@ export async function assembleSceneProse(
   for (const slot of ws.beats) {
     if (slot.activeRun && slot.activeRun.status !== 'rejected') {
       const marker = slot.stale ? '<!-- STALE: review continuity -->\n' : '';
-      sections.push(`${marker}${slot.activeRun.output.trim()}`);
+      const cleanBeat = stripThinkTags(slot.activeRun.output).trim();
+      if (cleanBeat) {
+        sections.push(`${marker}${cleanBeat}`);
+      } else {
+        sections.push(`<!-- Beat ${slot.beat.index} (${slot.beat.title}): no visible prose output -->`);
+      }
     } else {
       sections.push(`<!-- Beat ${slot.beat.index} (${slot.beat.title}): not yet drafted -->`);
     }

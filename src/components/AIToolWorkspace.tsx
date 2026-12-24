@@ -2,13 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   Edit3,
+  FileOutput,
   History,
   Send,
   Sparkles,
+  User,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -22,6 +25,7 @@ import type {
 } from '../shared/types';
 import { ContextFilesPicker } from './ContextFilesPicker';
 import { InstructionsPanel } from './InstructionsPanel';
+import { MessageContent } from './MessageContent';
 import {
   formatTelemetrySummary,
   GenerationStatusBar,
@@ -75,6 +79,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     elapsedMs: number;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null);
+  const [promotingArtifact, setPromotingArtifact] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const refreshContextFiles = async () => {
@@ -299,6 +305,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         setFollowUpInput('');
         const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
         setRuns(refreshed.runs);
+        await refreshContextFiles();
         await onRunMutated(completedCommit);
       }
     } catch (err) {
@@ -360,11 +367,35 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       setActiveRun(res.run);
       const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
       setRuns(refreshed.runs);
+      await refreshContextFiles();
       await onRunMutated(res.commitSuggestion);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handlePromoteArtifact = async (fileName?: string) => {
+    if (!activeRun) return;
+    setPromotingArtifact(fileName ?? '__all__');
+    setError(null);
+    try {
+      const res = await api.promoteRunArtifacts(projectName, activeRun.runIndex, {
+        stagePath,
+        toolId,
+        prefix,
+        fileName,
+      });
+      setActiveRun(res.run);
+      const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
+      setRuns(refreshed.runs);
+      await refreshContextFiles();
+      await onRunMutated(res.commitSuggestion);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPromotingArtifact(null);
     }
   };
 
@@ -477,6 +508,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     }
   };
 
+  const outputFolderName = toolId.startsWith(prefix) ? toolId : `${prefix}${toolId}`;
+
   return (
     <div className="h-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden">
       {/* Tool Header */}
@@ -486,8 +519,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             {toolLabel}
           </h2>
           <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-            Stage: {stagePath || '/ (Project Root)'} · Output Folder: {prefix}
-            {toolId}/
+            Stage: {stagePath || '/ (Project Root)'} · Output Folder: {outputFolderName}/
           </p>
         </div>
 
@@ -559,9 +591,9 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             </div>
             <div
               data-testid="ai-timeout-partial-text"
-              className="rounded-md border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3.5 max-h-64 overflow-y-auto font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap"
+              className="rounded-md border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-950/80 p-3.5 max-h-64 overflow-y-auto font-serif text-[15px] leading-relaxed text-slate-900 dark:text-slate-100"
             >
-              {partialTimeoutOutput.text}
+              <MessageContent content={partialTimeoutOutput.text} />
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button
@@ -598,6 +630,30 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           savingOverride={savingInstructionOverride}
           testId="ai-instructions-panel"
         />
+
+        {/* Expected Downstream Handoff Artifacts for Stage Steps */}
+        {instructionDefaults?.expectedArtifacts && instructionDefaults.expectedArtifacts.length > 0 && (
+          <section
+            data-testid="step-expected-artifacts"
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs"
+          >
+            <div className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+              <FileOutput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              <span>Produces</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+              {instructionDefaults.expectedArtifacts.map((spec) => (
+                <span key={spec.fileName} className="inline-flex items-center gap-1.5">
+                  <span className="font-mono text-slate-900 dark:text-slate-100">{spec.fileName}</span>
+                  <span className="text-slate-400 dark:text-slate-500">→</span>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {spec.downstreamLayers.join(', ')}
+                  </span>
+                </span>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Cross-Project Context Files Picker */}
         <ContextFilesPicker
@@ -649,7 +705,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Each run is saved under <span className="font-mono">{prefix}{toolId}/&lt;n&gt;/</span>, preserving rejected drafts too.
+                Each run is saved under <span className="font-mono">{outputFolderName}/&lt;n&gt;/</span>, preserving rejected drafts too.
               </span>
               <button
                 type="submit"
@@ -784,21 +840,61 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               </div>
             )}
 
-            {/* Conversation History in Interactive Mode */}
-            {interactiveMode && activeRun && activeRun.messages.length > 0 && (
-              <div className="space-y-2.5 max-h-64 overflow-y-auto rounded-md border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-3">
-                {activeRun.messages.map((msg, idx) => (
-                  <div key={`${msg.timestamp}-${idx}`} className="text-xs space-y-0.5">
-                    <div className="font-semibold text-slate-700 dark:text-slate-300">
-                      {msg.role === 'user' ? 'Author' : 'AI Collaborator'}
-                    </div>
-                    <div className="whitespace-pre-wrap font-serif text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                      {msg.content}
-                    </div>
+            {/* Conversation Log: always visible in Interactive mode, and shown in Single-Shot whenever messages exist */}
+            {activeRun &&
+              activeRun.messages.length > 0 &&
+              (interactiveMode || activeRun.messages.length > 2) && (
+                <div
+                  data-testid="ai-chat-log"
+                  className="space-y-2.5 max-h-80 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3"
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Conversation Log ({activeRun.messages.length})
                   </div>
-                ))}
-              </div>
-            )}
+                  {activeRun.messages.map((msg, idx) => {
+                    const isHuman = msg.role === 'user';
+                    return (
+                      <div
+                        key={`${msg.timestamp}-${idx}`}
+                        data-testid={isHuman ? 'chat-msg-human' : 'chat-msg-ai'}
+                        className={`rounded-md border px-3 py-2.5 space-y-1.5 ${
+                          isHuman
+                            ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/60 dark:bg-blue-950/30 border-l-2 border-l-blue-500'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 border-l-2 border-l-slate-400 dark:border-l-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-semibold ${
+                              isHuman
+                                ? 'text-blue-800 dark:text-blue-300'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {isHuman ? (
+                              <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{isHuman ? 'Human (Author)' : 'AI Collaborator'}</span>
+                          </span>
+                          {msg.timestamp && (
+                            <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                              {new Date(msg.timestamp).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-serif text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                          <MessageContent content={msg.content} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
             {/* Output Viewer or Manual Editor */}
             {isEditingManual ? (
@@ -826,21 +922,145 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
                 </div>
               </div>
             ) : (
-              activeRun && (
-                <div
-                  data-testid="ai-output-display"
-                  className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-4 font-serif text-[15px] text-slate-900 dark:text-slate-100 whitespace-pre-wrap leading-relaxed"
-                >
-                  {activeRun.output}
+              activeRun && (() => {
+                const isManualOutput = activeRun.prompt.startsWith('[Author-written');
+                return (
+                  <div className="space-y-2.5">
+                    {!interactiveMode && activeRun.messages.length <= 2 && !isManualOutput && (
+                      <div
+                        data-testid="chat-msg-human"
+                        className="rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/25 border-l-2 border-l-blue-500 px-3.5 py-2.5 space-y-1"
+                      >
+                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                          <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Human (Author) Prompt</span>
+                        </div>
+                        <div className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                          {activeRun.prompt}
+                        </div>
+                      </div>
+                    )}
+                    <div
+                      data-testid="ai-output-display"
+                      className={`rounded-md border p-4 space-y-2 ${
+                        isManualOutput
+                          ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 border-l-2 border-l-blue-500'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 border-l-2 border-l-slate-400 dark:border-l-slate-600'
+                      }`}
+                    >
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        {isManualOutput ? (
+                          <>
+                            <User className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                            <span className="text-blue-800 dark:text-blue-300">Human (Author) Output</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>AI Response ({activeRun.model})</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="font-serif text-[15px] text-slate-900 dark:text-slate-100 leading-relaxed">
+                        <MessageContent content={activeRun.output} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+
+            {/* Generated Handoff Artifacts */}
+            {activeRun?.artifacts && activeRun.artifacts.length > 0 && !isEditingManual && (
+              <div
+                data-testid="ai-run-artifacts"
+                className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden"
+              >
+                <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <FileOutput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                    <span>Handoff Artifacts ({activeRun.artifacts.length})</span>
+                  </div>
+                  {activeRun.artifacts.some((a) => !a.promoted) && activeRun.artifacts.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={running || promotingArtifact !== null}
+                      onClick={() => handlePromoteArtifact()}
+                      className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {promotingArtifact === '__all__' ? 'Promoting...' : 'Promote All to Stage'}
+                    </button>
+                  )}
                 </div>
-              )
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {activeRun.artifacts.map((art) => {
+                    const isOpen = expandedArtifact === art.fileName;
+                    return (
+                      <div key={art.fileName} className="px-3.5 py-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-mono font-medium text-slate-900 dark:text-slate-100">
+                              {art.fileName}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              → {art.downstreamLayers.join(', ')}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {art.sizeBytes.toLocaleString()} B
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                            <span
+                              className={
+                                art.promoted
+                                  ? 'text-[11px] font-medium text-emerald-700 dark:text-emerald-400'
+                                  : 'text-[11px] text-slate-500 dark:text-slate-400'
+                              }
+                            >
+                              {art.promoted ? 'Promoted to stage' : 'Saved in run'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedArtifact(isOpen ? null : art.fileName)}
+                              className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                            >
+                              {isOpen ? 'Hide' : 'Preview'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running || promotingArtifact !== null}
+                              onClick={() => handlePromoteArtifact(art.fileName)}
+                              className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              {promotingArtifact === art.fileName
+                                ? 'Promoting...'
+                                : art.promoted
+                                  ? 'Re-promote'
+                                  : 'Promote to Stage'}
+                            </button>
+                          </div>
+                        </div>
+                        {isOpen && art.content && (
+                          <pre className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3 max-h-56 overflow-auto font-mono text-[11px] leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                            {art.content}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
             {/* Take / Reject Actions */}
             {activeRun && !isEditingManual && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Rejected outputs remain saved in <span className="font-mono">{activeRun.folderName}</span> if you want to return to them later.
+                  {activeRun.artifacts && activeRun.artifacts.length > 0
+                    ? `Accepting promotes ${activeRun.artifacts.length} artifact(s) into this stage folder for downstream layers.`
+                    : <>Rejected outputs remain saved in <span className="font-mono">{activeRun.folderName}</span> if you want to return to them later.</>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
