@@ -1,11 +1,19 @@
 # Stagecraft — Multi-stage production Docker image
-# Build:  docker build -t stagecraft .
-# Run:    docker run -p 3000:3000 -v stagecraft_projects:/app/projects stagecraft
+# Build:        docker build -t stagecraft .
+# Clean update: docker build --build-arg CACHE_BUST=$(date +%s) -t stagecraft .
+# Run:          docker run -p 3000:3000 -v stagecraft_projects:/app/projects stagecraft
+
+# Global cache-busting arg (override with --build-arg CACHE_BUST=$(date +%s))
+ARG CACHE_BUST=1
 
 # --- Stage 1: Build frontend assets ---
 FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
+
+# Invalidate cached layers below when CACHE_BUST changes
+ARG CACHE_BUST
+RUN echo "Builder cache bust: ${CACHE_BUST}"
 
 # Install dependencies (build tools + app dependencies)
 COPY package.json ./
@@ -21,6 +29,10 @@ RUN npm run build
 
 # --- Stage 2: Minimal production runtime ---
 FROM node:22-bookworm-slim AS runner
+
+# Invalidate cached layers below when CACHE_BUST changes
+ARG CACHE_BUST
+RUN echo "Runner cache bust: ${CACHE_BUST}"
 
 # git is required by server/gitService.ts for per-project change history and commits
 RUN apt-get update \
