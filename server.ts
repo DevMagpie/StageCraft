@@ -174,6 +174,43 @@ async function createApp() {
     }
   });
 
+  app.post('/api/backends/:id/load', async (req, res) => {
+    try {
+      const backendId = String(req.params.id ?? '').trim();
+      const model =
+        typeof req.body?.model === 'string' && req.body.model.trim()
+          ? req.body.model.trim()
+          : undefined;
+      if (model && (model.length > 200 || /[\r\n\0]/.test(model))) {
+        res.status(400).json({ error: 'Invalid model name.' });
+        return;
+      }
+      const keepAliveRaw = req.body?.keepAlive;
+      if (
+        keepAliveRaw !== undefined &&
+        typeof keepAliveRaw !== 'string' &&
+        typeof keepAliveRaw !== 'number'
+      ) {
+        res.status(400).json({ error: 'Invalid keepAlive value.' });
+        return;
+      }
+      const cfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registry = new BackendRegistry(cfg);
+      const backend = registry.getBackend(backendId);
+      const result = await backend.loadModel(model, keepAliveRaw);
+      const status = await registry.getStatusSummary();
+      res.json({
+        loaded: result.loaded,
+        keepAlive: result.keepAlive,
+        loadDurationMs: result.loadDurationMs,
+        modelInfo: result.modelInfo,
+        status,
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
   app.post('/api/backends/:id/unload', async (req, res) => {
     try {
       const backendId = String(req.params.id ?? '').trim();

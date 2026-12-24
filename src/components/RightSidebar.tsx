@@ -7,6 +7,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 import type {
   BackendStatusSummary,
@@ -29,6 +30,11 @@ interface RightSidebarProps {
   onSaveOverride: (scopePath: string, updates: SettingValueMap) => Promise<void>;
   onRefreshBackends?: () => Promise<void>;
   onUpdateKeepAlive?: (keepAlive: string, backendId?: string) => Promise<void>;
+  onLoadModel?: (
+    backendId: string,
+    model?: string,
+    keepAlive?: string
+  ) => Promise<{ loaded: string; keepAlive: string; loadDurationMs?: number }>;
   onUnloadModel?: (backendId: string, model?: string) => Promise<void>;
   onRescanAuthorship?: () => Promise<void>;
 }
@@ -89,6 +95,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onSaveOverride,
   onRefreshBackends,
   onUpdateKeepAlive,
+  onLoadModel,
   onUnloadModel,
   onRescanAuthorship,
 }) => {
@@ -103,6 +110,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const [savingKeepAlive, setSavingKeepAlive] = useState(false);
   const [refreshingBackends, setRefreshingBackends] = useState(false);
   const [rescanningAuthorship, setRescanningAuthorship] = useState(false);
+  const [preloadModelByBackend, setPreloadModelByBackend] = useState<Record<string, string>>({});
+  const [loadingTarget, setLoadingTarget] = useState<string | null>(null);
   const [unloadingTarget, setUnloadingTarget] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
@@ -258,6 +267,32 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       setBackendError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingKeepAlive(false);
+    }
+  };
+
+  const handleLoad = async (backendInfo: BackendSummaryEntry, model: string) => {
+    if (!onLoadModel) return;
+    const targetModel = model.trim();
+    if (!targetModel) return;
+    const targetKey = `${backendInfo.id}:${targetModel}`;
+    setLoadingTarget(targetKey);
+    setBackendError(null);
+    setBackendNotice(null);
+    try {
+      const effectiveKa =
+        settings?.values.backend === backendInfo.id && settings.values.keep_alive
+          ? String(settings.values.keep_alive)
+          : backendInfo.defaultKeepAlive;
+      const res = await onLoadModel(backendInfo.id, targetModel, effectiveKa);
+      const timing =
+        typeof res.loadDurationMs === 'number'
+          ? ` in ${(res.loadDurationMs / 1000).toFixed(res.loadDurationMs >= 10000 ? 0 : 1)}s`
+          : '';
+      setBackendNotice(`Loaded ${res.loaded}${timing} (keep-alive: ${res.keepAlive})`);
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingTarget(null);
     }
   };
 
@@ -519,9 +554,100 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                       )}
                     </div>
 
-                    {/* Loaded Models & GPU VRAM vs Total Size */}
+                    {/* Preload Model & GPU VRAM vs Total Size */}
                     {b.reachable && (
                       <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                        {onLoadModel && (() => {
+                          const preferredModel =
+                            preloadModelByBackend[b.id] ??
+                            (settings?.values.backend === b.id
+                              ? String(settings.values.model ?? '')
+                              : '');
+                          const selectedPreloadModel = resolveSyncedModelDraft(b, preferredModel);
+                          const isAlreadyLoaded = b.runningModels.some(
+                            (m) =>
+                              m.name === selectedPreloadModel ||
+                              m.name === `${selectedPreloadModel}:latest`
+                          );
+                          const isLoadingThis =
+                            loadingTarget === `${b.id}:${selectedPreloadModel}`;
+                          const isBusy = loadingTarget !== null || unloadingTarget !== null;
+
+                          return (
+                            <div className="space-y-1">
+                              <label
+                                htmlFor={`preload-model-${b.id}`}
+                                className="block text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                              >
+                                Preload onto GPU
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                {b.availableModels.length > 0 ? (
+                                  <select
+                                    id={`preload-model-${b.id}`}
+                                    data-testid={`preload-model-select-${b.id}`}
+                                    aria-label={`Select model to preload on ${b.label}`}
+                                    value={selectedPreloadModel}
+                                    disabled={isBusy}
+                                    onChange={(e) =>
+                                      setPreloadModelByBackend((prev) => ({
+                                        ...prev,
+                                        [b.id]: e.target.value,
+                                      }))
+                                    }
+                                    className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                                  >
+                                    {b.availableModels.map((m) => (
+                                      <option key={m.name} value={m.name}>
+                                        {m.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <input
+                                    id={`preload-model-${b.id}`}
+                                    data-testid={`preload-model-select-${b.id}`}
+                                    type="text"
+                                    value={selectedPreloadModel}
+                                    disabled={isBusy}
+                                    onChange={(e) =>
+                                      setPreloadModelByBackend((prev) => ({
+                                        ...prev,
+                                        [b.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="e.g. llama3.1:8b"
+                                    className="flex-1 min-w-0 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid={`preload-model-btn-${b.id}`}
+                                  aria-label={
+                                    isAlreadyLoaded
+                                      ? `Keep ${selectedPreloadModel} loaded on ${b.label}`
+                                      : `Load ${selectedPreloadModel} onto ${b.label}`
+                                  }
+                                  disabled={isBusy || !selectedPreloadModel}
+                                  onClick={() => handleLoad(b, selectedPreloadModel)}
+                                  className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50 shrink-0 cursor-pointer"
+                                >
+                                  {isLoadingThis ? (
+                                    <RefreshCw className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Zap className="w-3 h-3" aria-hidden="true" />
+                                  )}
+                                  {isLoadingThis
+                                    ? 'Loading...'
+                                    : isAlreadyLoaded
+                                      ? 'Warm'
+                                      : 'Load'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 dark:text-slate-300">
                             <Cpu className="w-3 h-3 text-slate-500 dark:text-slate-400" aria-hidden="true" />

@@ -1414,3 +1414,83 @@ test('think tags parse and fold cleanly, stay in chat logs/output.md, and are st
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('OllamaBackend.loadModel and LoremIpsumBackend.loadModel preload models onto GPU and reject keep_alive=0', async () => {
+  const { LoremIpsumBackend, OllamaBackend } = await import('./backends');
+  const originalFetch = globalThis.fetch;
+
+  const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const body =
+      typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({ url, body });
+
+    if (url.endsWith('/api/generate')) {
+      return new Response(
+        JSON.stringify({
+          model: body?.model,
+          done: true,
+          done_reason: 'load',
+          load_duration: 2_350_000_000,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.endsWith('/api/ps')) {
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'qwen2.5:14b',
+              size: 9_000_000_000,
+              size_vram: 8_100_000_000,
+              expires_at: new Date(Date.now() + 900_000).toISOString(),
+              details: { parameter_size: '14B', quantization_level: 'Q4_K_M' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ollama = new OllamaBackend('ollama_preload', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:11434',
+      default_model: 'qwen2.5:14b',
+      keep_alive: '15m',
+      timeout_ms: 5000,
+    });
+
+    await assert.rejects(() => ollama.loadModel('qwen2.5:14b', '0'), /keep_alive cannot be "0"/);
+
+    const loaded = await ollama.loadModel('qwen2.5:14b', '30m');
+    assert.equal(loaded.loaded, 'qwen2.5:14b');
+    assert.equal(loaded.keepAlive, '30m');
+    assert.equal(loaded.loadDurationMs, 2350);
+    assert.equal(loaded.modelInfo?.gpuPercent, 90);
+
+    const genCall = calls.find((c) => c.url.endsWith('/api/generate'));
+    assert.equal(genCall?.body?.model, 'qwen2.5:14b');
+    assert.equal(genCall?.body?.keep_alive, '30m');
+    assert.equal(genCall?.body?.stream, false);
+    assert.equal(genCall?.body?.prompt, undefined);
+
+    const lorem = new LoremIpsumBackend('lorem_preload_test', { enabled: true });
+    await assert.rejects(() => lorem.loadModel('lorem-longform-v2', 0), /keep_alive cannot be "0"/);
+    const loremLoaded = await lorem.loadModel('lorem-longform-v2', '10m');
+    assert.equal(loremLoaded.loaded, 'lorem-longform-v2');
+    assert.equal(loremLoaded.keepAlive, '10m');
+    assert.equal(loremLoaded.modelInfo?.name, 'lorem-longform-v2');
+    const running = await lorem.listRunningModels();
+    assert.equal(running[0]?.name, 'lorem-longform-v2');
+    await lorem.unloadModel('lorem-longform-v2');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

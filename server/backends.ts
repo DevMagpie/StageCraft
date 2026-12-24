@@ -140,6 +140,15 @@ export interface LLMBackend {
   healthCheck(): Promise<{ reachable: boolean; error?: string }>;
   listModels(): Promise<BackendModelInfo[]>;
   listRunningModels(): Promise<LoadedModelInfo[]>;
+  loadModel(
+    model?: string,
+    keepAlive?: string | number
+  ): Promise<{
+    loaded: string;
+    keepAlive: string;
+    loadDurationMs?: number;
+    modelInfo?: LoadedModelInfo;
+  }>;
   unloadModel(model?: string): Promise<{ unloaded: string[] }>;
   generate(request: BackendGenerateRequest): Promise<BackendGenerateResult>;
   generateStream(
@@ -261,6 +270,39 @@ export class LoremIpsumBackend implements LLMBackend {
     const active = current.filter((m) => !m.expiresAt || Date.parse(m.expiresAt) > now);
     loremLoadedModels.set(this.id, active);
     return active;
+  }
+
+  async loadModel(
+    model?: string,
+    keepAlive?: string | number
+  ): Promise<{
+    loaded: string;
+    keepAlive: string;
+    loadDurationMs?: number;
+    modelInfo?: LoadedModelInfo;
+  }> {
+    if (!this.enabled) {
+      throw new Error(`Request rejected: Backend "${this.id}" is disabled in backends.yaml.`);
+    }
+    const target = model?.trim() || this.defaultModel;
+    if (!target) {
+      throw new Error('Request rejected: Specify a model name to load.');
+    }
+    const norm = normalizeKeepAlive(keepAlive ?? this.defaultKeepAlive);
+    if (norm.apiValue === 0) {
+      throw new Error(
+        'Request rejected: keep_alive cannot be "0" when preloading a model (0 unloads immediately). Choose a duration like "5m", "15m", or "-1".'
+      );
+    }
+    this.markModelLoaded(target, norm.apiValue);
+    const running = await this.listRunningModels();
+    const modelInfo = running.find((m) => m.name === target);
+    return {
+      loaded: target,
+      keepAlive: norm.label,
+      loadDurationMs: 120,
+      modelInfo,
+    };
   }
 
   async unloadModel(model?: string): Promise<{ unloaded: string[] }> {
@@ -736,6 +778,81 @@ export class OllamaBackend implements LLMBackend {
           : undefined,
       };
     });
+  }
+
+  async loadModel(
+    model?: string,
+    keepAlive?: string | number
+  ): Promise<{
+    loaded: string;
+    keepAlive: string;
+    loadDurationMs?: number;
+    modelInfo?: LoadedModelInfo;
+  }> {
+    if (!this.enabled) {
+      throw new Error(`Request rejected: Ollama backend "${this.id}" is disabled in backends.yaml.`);
+    }
+    const target = model?.trim() || this.defaultModel;
+    if (!target) {
+      throw new Error('Request rejected: Specify a model name to load.');
+    }
+    const norm = normalizeKeepAlive(keepAlive ?? this.defaultKeepAlive);
+    if (norm.apiValue === 0) {
+      throw new Error(
+        'Request rejected: keep_alive cannot be "0" when preloading a model (0 unloads immediately). Choose a duration like "5m", "15m", or "-1".'
+      );
+    }
+
+    // Use a generous timeout because cold-loading a large model onto VRAM can exceed normal generation timeouts.
+    const preloadTimeoutMs = Math.max(this.timeoutMs * 4, 300_000);
+    let response: Response;
+    try {
+      response = await fetch(`${this.endpoint}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: target,
+          keep_alive: norm.apiValue,
+          stream: false,
+        }),
+        signal: AbortSignal.timeout(preloadTimeoutMs),
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Request rejected: Failed to load "${target}" in Ollama at ${this.endpoint} (${detail}).`
+      );
+    }
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `Request rejected by Ollama (${response.status}) when loading "${target}": ${errText || response.statusText}`
+      );
+    }
+
+    const data = (await response.json().catch(() => ({}))) as { load_duration?: number };
+    const loadDurationMs =
+      typeof data.load_duration === 'number' && Number.isFinite(data.load_duration)
+        ? Math.round(data.load_duration / 1_000_000)
+        : undefined;
+
+    let modelInfo: LoadedModelInfo | undefined;
+    try {
+      const running = await this.listRunningModels();
+      modelInfo = running.find(
+        (m) => m.name === target || m.name === `${target}:latest`
+      );
+    } catch {
+      // Non-fatal: the model loaded successfully even if /api/ps failed immediately after
+    }
+
+    return {
+      loaded: target,
+      keepAlive: norm.label,
+      loadDurationMs,
+      modelInfo,
+    };
   }
 
   async unloadModel(model?: string): Promise<{ unloaded: string[] }> {

@@ -150,6 +150,17 @@ export const api = {
       body: JSON.stringify({ keepAlive, backendId }),
     }),
 
+  loadBackendModel: (backendId: string, model?: string, keepAlive?: string) =>
+    requestJson<{
+      loaded: string;
+      keepAlive: string;
+      loadDurationMs?: number;
+      status: BackendStatusSummary;
+    }>(`/api/backends/${encodeURIComponent(backendId)}/load`, {
+      method: 'POST',
+      body: JSON.stringify({ model, keepAlive }),
+    }),
+
   unloadBackendModel: (backendId: string, model?: string) =>
     requestJson<{ unloaded: string[]; status: BackendStatusSummary }>(
       `/api/backends/${encodeURIComponent(backendId)}/unload`,

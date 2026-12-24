@@ -273,6 +273,15 @@ export default function App() {
     [activeProjectName, applyBackendsSummary, inspectorStagePath, refreshSettings]
   );
 
+  const handleLoadModel = useCallback(
+    async (backendId: string, model?: string, keepAlive?: string) => {
+      const res = await api.loadBackendModel(backendId, model, keepAlive);
+      applyBackendsSummary(res.status);
+      return res;
+    },
+    [applyBackendsSummary]
+  );
+
   const handleUnloadModel = useCallback(
     async (backendId: string, model?: string) => {
       const res = await api.unloadBackendModel(backendId, model);
@@ -550,6 +559,7 @@ export default function App() {
             onSaveOverride={handleSaveOverride}
             onRefreshBackends={handleRefreshBackends}
             onUpdateKeepAlive={handleUpdateKeepAlive}
+            onLoadModel={handleLoadModel}
             onUnloadModel={handleUnloadModel}
             onRescanAuthorship={handleRescanAuthorship}
           />
@@ -575,6 +585,7 @@ export default function App() {
                 onSaveOverride={handleSaveOverride}
                 onRefreshBackends={handleRefreshBackends}
                 onUpdateKeepAlive={handleUpdateKeepAlive}
+                onLoadModel={handleLoadModel}
                 onUnloadModel={handleUnloadModel}
                 onRescanAuthorship={handleRescanAuthorship}
               />
