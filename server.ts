@@ -618,10 +618,7 @@ async function createApp() {
       const existingRunIndex =
         typeof req.body?.runIndex === 'number' ? req.body.runIndex : undefined;
 
-      if (!prompt && !forceContinue) {
-        res.status(400).json({ error: 'Prompt cannot be empty.' });
-        return;
-      }
+      // Allow running with no initial user input (instructions + attached context only).
 
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
       for (const st of registryConfig.stages) {
@@ -671,11 +668,12 @@ async function createApp() {
         effectiveTaskInstruction
       );
 
+      const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
       const result = await backend.generate({
         model: effectiveModel,
         systemPrompt: composedSystemPrompt,
         contextFiles: loadedFiles,
-        prompt: prompt || 'Continue and expand the previous response.',
+        prompt: effectivePrompt,
         history,
         temperature: Number(settings.values.temperature) || 0.7,
         numCtx: Number(settings.values.num_ctx) || 4096,
@@ -687,9 +685,12 @@ async function createApp() {
       });
 
       const now = new Date().toISOString();
+      const recordedUserPrompt = prompt || (forceContinue ? 'Continue anyway.' : '');
       const updatedMessages: ChatMessage[] = [
         ...history,
-        { role: 'user', content: prompt || 'Continue anyway.', timestamp: now },
+        ...(recordedUserPrompt
+          ? [{ role: 'user' as const, content: recordedUserPrompt, timestamp: now }]
+          : []),
         {
           role: 'assistant',
           content: result.output,
@@ -725,7 +726,7 @@ async function createApp() {
           updatedAt: now,
           backend: result.backendId,
           model: result.model,
-          prompt: prompt || 'Continue anyway.',
+          prompt: recordedUserPrompt,
           output: result.output,
           hasWarning: result.hasWarning,
           warningReason: result.warningReason,
@@ -781,10 +782,7 @@ async function createApp() {
       const existingRunIndex =
         typeof req.body?.runIndex === 'number' ? req.body.runIndex : undefined;
 
-      if (!prompt && !forceContinue) {
-        res.status(400).json({ error: 'Prompt cannot be empty.' });
-        return;
-      }
+      // Allow running with no initial user input (instructions + attached context only).
 
       const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
       for (const st of registryConfig.stages) {
@@ -839,12 +837,13 @@ async function createApp() {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
+      const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
       const result = await backend.generateStream(
         {
           model: effectiveModel,
           systemPrompt: composedSystemPrompt,
           contextFiles: loadedFiles,
-          prompt: prompt || 'Continue and expand the previous response.',
+          prompt: effectivePrompt,
           history,
           temperature: Number(settings.values.temperature) || 0.7,
           numCtx: Number(settings.values.num_ctx) || 4096,
@@ -859,9 +858,12 @@ async function createApp() {
       );
 
       const now = new Date().toISOString();
+      const recordedUserPrompt = prompt || (forceContinue ? 'Continue anyway.' : '');
       const updatedMessages: ChatMessage[] = [
         ...history,
-        { role: 'user', content: prompt || 'Continue anyway.', timestamp: now },
+        ...(recordedUserPrompt
+          ? [{ role: 'user' as const, content: recordedUserPrompt, timestamp: now }]
+          : []),
         {
           role: 'assistant',
           content: result.output,
@@ -897,7 +899,7 @@ async function createApp() {
           updatedAt: now,
           backend: result.backendId,
           model: result.model,
-          prompt: prompt || 'Continue anyway.',
+          prompt: recordedUserPrompt,
           output: result.output,
           hasWarning: result.hasWarning,
           warningReason: result.warningReason,

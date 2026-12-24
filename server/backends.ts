@@ -361,7 +361,10 @@ export class LoremIpsumBackend implements LLMBackend {
       const body = LOREM_PARAGRAPHS.slice(0, paragraphCount).join('\n\n');
       const continuationTag = request.forceContinue ? ' (Continued upon author directive)' : '';
       const heading = `### Draft Output${continuationTag}`;
-      const promptEcho = `> Prompt focus: ${request.prompt.trim().slice(0, 140)}`;
+      const trimmedPrompt = request.prompt.trim();
+      const promptEcho = trimmedPrompt
+        ? `> Prompt focus: ${trimmedPrompt.slice(0, 140)}`
+        : '> Prompt focus: (No initial user input — running from instructions and context)';
 
       // Detect required handoff artifacts declared by the step instruction contract
       const artifactBlocks: string[] = [];
@@ -372,7 +375,9 @@ export class LoremIpsumBackend implements LLMBackend {
         let m: RegExpExecArray | null;
         while ((m = lineRe.exec(section)) !== null) {
           const [, fileName, format, downstream, desc] = m;
-          const cleanFocus = request.prompt.trim().replace(/\s+/g, ' ').slice(0, 140);
+          const cleanFocus = trimmedPrompt
+            ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 140)
+            : 'Run from instructions and attached context';
           let blockBody = '';
           if (fileName === 'story_beats.yaml') {
             blockBody = [
@@ -446,7 +451,9 @@ export class LoremIpsumBackend implements LLMBackend {
       if (promptLower.includes('[think]')) {
         const thinkBlock = [
           '<think>',
-          `Considering the author’s prompt: "${request.prompt.trim().slice(0, 120)}".`,
+          trimmedPrompt
+            ? `Considering the author’s prompt: "${trimmedPrompt.slice(0, 120)}".`
+            : 'No initial user prompt provided; running directly from instructions and attached context.',
           `Checking attached context (${request.contextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
           'Structuring the visible response and any required handoff artifacts separately from these reasoning notes.',
           '</think>',
@@ -909,9 +916,9 @@ export class OllamaBackend implements LLMBackend {
             .join('\n\n')
         : '';
 
-    return [
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       {
-        role: 'system' as const,
+        role: 'system',
         content: contextSection
           ? `${request.systemPrompt}\n\nStage Context Files:\n${contextSection}`
           : request.systemPrompt,
@@ -920,13 +927,26 @@ export class OllamaBackend implements LLMBackend {
         role: m.role,
         content: m.content,
       })),
-      {
-        role: 'user' as const,
-        content: request.forceContinue
-          ? `${request.prompt}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
-          : request.prompt,
-      },
     ];
+
+    const trimmedPrompt = request.prompt.trim();
+    if (trimmedPrompt || request.forceContinue) {
+      const userContent = trimmedPrompt || 'Continue anyway.';
+      messages.push({
+        role: 'user',
+        content: request.forceContinue
+          ? `${userContent}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
+          : userContent,
+      });
+    } else if (request.history.length === 0) {
+      messages.push({
+        role: 'user',
+        content:
+          'Proceed using the system instructions, task instructions, and attached context files.',
+      });
+    }
+
+    return messages;
   }
 
   private buildResult(

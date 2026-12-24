@@ -322,7 +322,6 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
 
   const handleInitialSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim()) return;
     await runPrompt({
       promptText: prompt.trim(),
       history: [],
@@ -676,7 +675,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               htmlFor="ai-initial-prompt"
               className="text-xs font-semibold text-slate-900 dark:text-slate-100"
             >
-              {interactiveMode ? 'Initial Topic / Ambiguity Prompt' : 'Initial Prompt'}
+              {interactiveMode ? 'Initial Topic / Ambiguity Prompt' : 'Initial Prompt'}{' '}
+              <span className="font-normal text-slate-500 dark:text-slate-400">(optional)</span>
             </label>
             <button
               type="button"
@@ -698,18 +698,24 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={
                 interactiveMode
-                  ? 'Describe what you want to brainstorm or clarify (include [warn] in testing mode to simulate an AI warning)...'
-                  : 'Enter instructions for this single-shot run (include [warn] in testing mode to test AI warnings)...'
+                  ? 'Optional: describe what to brainstorm or clarify. Leave blank to start directly from instructions and context files...'
+                  : 'Optional: add extra instructions for this run. Leave blank to run directly from instructions and context files...'
               }
               className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Each run is saved under <span className="font-mono">{outputFolderName}/&lt;n&gt;/</span>, preserving rejected drafts too.
+                {prompt.trim() ? (
+                  <>
+                    Each run is saved under <span className="font-mono">{outputFolderName}/&lt;n&gt;/</span>, preserving rejected drafts too.
+                  </>
+                ) : (
+                  'Leave blank to run with only the instructions and attached context files.'
+                )}
               </span>
               <button
                 type="submit"
-                disabled={running || !prompt.trim()}
+                disabled={running}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
@@ -926,20 +932,23 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
                 const isManualOutput = activeRun.prompt.startsWith('[Author-written');
                 return (
                   <div className="space-y-2.5">
-                    {!interactiveMode && activeRun.messages.length <= 2 && !isManualOutput && (
-                      <div
-                        data-testid="chat-msg-human"
-                        className="rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/25 border-l-2 border-l-blue-500 px-3.5 py-2.5 space-y-1"
-                      >
-                        <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
-                          <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Human (Author) Prompt</span>
+                    {!interactiveMode &&
+                      activeRun.messages.length <= 2 &&
+                      !isManualOutput &&
+                      activeRun.prompt.trim().length > 0 && (
+                        <div
+                          data-testid="chat-msg-human"
+                          className="rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/25 border-l-2 border-l-blue-500 px-3.5 py-2.5 space-y-1"
+                        >
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                            <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>Human (Author) Prompt</span>
+                          </div>
+                          <div className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                            {activeRun.prompt}
+                          </div>
                         </div>
-                        <div className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                          {activeRun.prompt}
-                        </div>
-                      </div>
-                    )}
+                      )}
                     <div
                       data-testid="ai-output-display"
                       className={`rounded-md border p-4 space-y-2 ${

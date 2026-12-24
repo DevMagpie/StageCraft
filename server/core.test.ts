@@ -1494,3 +1494,72 @@ test('OllamaBackend.loadModel and LoremIpsumBackend.loadModel preload models ont
     globalThis.fetch = originalFetch;
   }
 });
+
+test('LoremIpsumBackend and OllamaBackend support running without any initial user input', async () => {
+  const { LoremIpsumBackend, OllamaBackend } = await import('./backends');
+
+  const lorem = new LoremIpsumBackend('lorem_empty_prompt', { enabled: true });
+  const res = await lorem.generate({
+    model: 'lorem-editorial-v1',
+    systemPrompt: 'Base System Instructions:\nFollow outline.\n\nTask Instructions:\nDraft premise.',
+    contextFiles: [{ name: 'outline.md', content: 'A quiet harbor mystery.' }],
+    prompt: '',
+    history: [],
+    temperature: 0.7,
+    numCtx: 4096,
+    maxTokens: 512,
+  });
+  assert.ok(res.output.includes('No initial user input'));
+
+  const originalFetch = globalThis.fetch;
+  let capturedMessages: Array<{ role: string; content: string }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/api/ps')) {
+      return new Response(JSON.stringify({ models: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/chat')) {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      capturedMessages = parsed.messages;
+      return new Response(
+        JSON.stringify({ message: { content: 'Started from instructions.' }, done: true }) + '\n',
+        { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ollama = new OllamaBackend('ollama_empty_prompt', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:11434',
+      default_model: 'llama3.1:8b',
+      timeout_ms: 5000,
+    });
+    const out = await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Task instructions here.',
+        contextFiles: [{ name: 'notes.md', content: 'Context note.' }],
+        prompt: '',
+        history: [],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 256,
+      },
+      () => {}
+    );
+    assert.equal(out.output, 'Started from instructions.');
+    assert.equal(capturedMessages.length, 2);
+    assert.equal(capturedMessages[0].role, 'system');
+    assert.equal(capturedMessages[1].role, 'user');
+    assert.match(capturedMessages[1].content, /system instructions/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
