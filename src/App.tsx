@@ -33,6 +33,16 @@ function makeGraphTab(projectName: string): WorkspaceTab {
   };
 }
 
+function makeProjectsTab(pinned: boolean): WorkspaceTab {
+  return {
+    id: 'tool-projects',
+    title: 'Projects',
+    kind: 'projects',
+    pinned,
+    stagePath: '',
+  };
+}
+
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
@@ -128,18 +138,17 @@ export default function App() {
       try {
         const listRes = await api.listProjects();
         setProjects(listRes.projects);
-        const first = listRes.projects[0]?.name;
-        if (first) {
-          await refreshWorkspace(first, true);
-        } else {
-          setLoadingWorkspace(false);
-        }
+        const projectsTab = makeProjectsTab(true);
+        setTabs([projectsTab]);
+        setActiveTabId(projectsTab.id);
+        setSelectedStagePath('');
       } catch (err) {
         setBootError(err instanceof Error ? err.message : String(err));
+      } finally {
         setLoadingWorkspace(false);
       }
     })();
-  }, [refreshWorkspace]);
+  }, []);
 
   useEffect(() => {
     if (activeProjectName) {
@@ -159,13 +168,7 @@ export default function App() {
   };
 
   const handleOpenProjectsTool = () => {
-    openOrFocusTab({
-      id: 'tool-projects',
-      title: 'Projects',
-      kind: 'projects',
-      pinned: false,
-      stagePath: '',
-    });
+    openOrFocusTab(makeProjectsTab(!activeProjectName));
   };
 
   const handleOpenGraphTab = () => {
@@ -209,7 +212,7 @@ export default function App() {
   const handleCloseTab = (tabId: string) => {
     setTabs((prev) => {
       const target = prev.find((t) => t.id === tabId);
-      if (!target || target.pinned) return prev;
+      if (!target || target.pinned || prev.length <= 1) return prev;
       const next = prev.filter((t) => t.id !== tabId);
       if (activeTabId === tabId) {
         const fallback = next[next.length - 1] ?? next[0];
@@ -336,7 +339,7 @@ export default function App() {
     }
   };
 
-  if (loadingWorkspace && !workspace) {
+  if (loadingWorkspace && !workspace && tabs.length === 0) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-300">
         Loading Stagecraft workspace...
@@ -344,7 +347,7 @@ export default function App() {
     );
   }
 
-  if (bootError && !workspace) {
+  if (bootError && !workspace && tabs.length === 0) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
         <div className="max-w-md rounded-lg border border-red-200 dark:border-red-900 bg-white dark:bg-slate-900 p-6 space-y-3">
@@ -548,25 +551,27 @@ export default function App() {
         </main>
 
         {/* Desktop Right Sidebar */}
-        <div className="hidden lg:flex h-full">
-          <RightSidebar
-            activeTab={activeTab}
-            settings={effectiveSettings}
-            backends={workspace?.backends ?? null}
-            authorship={workspace?.authorship ?? null}
-            contextBreakdown={contextBreakdown}
-            isSavingOverride={isSavingOverride}
-            onSaveOverride={handleSaveOverride}
-            onRefreshBackends={handleRefreshBackends}
-            onUpdateKeepAlive={handleUpdateKeepAlive}
-            onLoadModel={handleLoadModel}
-            onUnloadModel={handleUnloadModel}
-            onRescanAuthorship={handleRescanAuthorship}
-          />
-        </div>
+        {workspace && (
+          <div className="hidden lg:flex h-full">
+            <RightSidebar
+              activeTab={activeTab}
+              settings={effectiveSettings}
+              backends={workspace.backends}
+              authorship={workspace.authorship}
+              contextBreakdown={contextBreakdown}
+              isSavingOverride={isSavingOverride}
+              onSaveOverride={handleSaveOverride}
+              onRefreshBackends={handleRefreshBackends}
+              onUpdateKeepAlive={handleUpdateKeepAlive}
+              onLoadModel={handleLoadModel}
+              onUnloadModel={handleUnloadModel}
+              onRescanAuthorship={handleRescanAuthorship}
+            />
+          </div>
+        )}
 
         {/* Mobile Right Drawer */}
-        {rightDrawerOpen && (
+        {rightDrawerOpen && workspace && (
           <div className="fixed inset-0 z-40 lg:hidden flex justify-end">
             <button
               type="button"

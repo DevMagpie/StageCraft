@@ -161,3 +161,94 @@ export const OfflineIndicator: React.FC = () => {
     </div>
   );
 };
+
+export interface ForceClientUpdateResult {
+  updatedWorkers: number;
+  unregisteredWorkers: number;
+  deletedCaches: number;
+  errors: string[];
+}
+
+export function buildCacheBustUrl(currentHref: string, timestamp = Date.now()): string {
+  const url = new URL(currentHref);
+  url.searchParams.set('_refresh', String(timestamp));
+  return url.toString();
+}
+
+export function stripRefreshQueryParam(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('_refresh')) return;
+    url.searchParams.delete('_refresh');
+    const clean = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(window.history.state, '', clean || '/');
+  } catch {
+    // Ignore restricted history environments
+  }
+}
+
+export function reloadWithCacheBust(): void {
+  if (typeof window === 'undefined') return;
+  window.location.replace(buildCacheBustUrl(window.location.href));
+}
+
+export async function clearClientCachesAndWorkers(): Promise<ForceClientUpdateResult> {
+  const result: ForceClientUpdateResult = {
+    updatedWorkers: 0,
+    unregisteredWorkers: 0,
+    deletedCaches: 0,
+    errors: [],
+  };
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      for (const reg of registrations) {
+        try {
+          await reg.update();
+          result.updatedWorkers += 1;
+        } catch (err) {
+          result.errors.push(
+            `Service worker update failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+        try {
+          const ok = await reg.unregister();
+          if (ok) result.unregisteredWorkers += 1;
+        } catch (err) {
+          result.errors.push(
+            `Service worker unregister failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    } catch (err) {
+      result.errors.push(
+        `Could not inspect service workers: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'caches' in window) {
+    try {
+      const cacheKeys = await window.caches.keys();
+      for (const key of cacheKeys) {
+        try {
+          const deleted = await window.caches.delete(key);
+          if (deleted) result.deletedCaches += 1;
+        } catch (err) {
+          result.errors.push(
+            `Could not clear cache "${key}": ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    } catch (err) {
+      result.errors.push(
+        `Could not read browser caches: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  return result;
+}
+

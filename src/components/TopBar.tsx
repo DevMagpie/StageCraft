@@ -52,16 +52,20 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           Projects
         </button>
-        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
-          /
-        </span>
-        <button
-          type="button"
-          onClick={onOpenGraphTab}
-          className="hover:text-slate-900 dark:hover:text-white transition-colors font-mono truncate max-w-[180px] cursor-pointer"
-        >
-          {projectName}
-        </button>
+        {projectName && (
+          <>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+              /
+            </span>
+            <button
+              type="button"
+              onClick={onOpenGraphTab}
+              className="hover:text-slate-900 dark:hover:text-white transition-colors font-mono truncate max-w-[180px] cursor-pointer"
+            >
+              {projectName}
+            </button>
+          </>
+        )}
         {activeStagePath && (
           <>
             <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">

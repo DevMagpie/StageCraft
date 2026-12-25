@@ -1,10 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { FolderGit2, FolderPlus, RefreshCw, Trash2, Check } from 'lucide-react';
 import type {
   AuthorshipOrigin,
   ProjectAuthorshipManifest,
   ProjectSummary,
 } from '../shared/types';
+import {
+  clearClientCachesAndWorkers,
+  reloadWithCacheBust,
+} from '../hooks/usePWA';
 import { AuthorshipMeter } from './AuthorshipMeter';
 
 interface ProjectsToolProps {
@@ -39,6 +43,18 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
   const [originFilter, setOriginFilter] = useState<'all' | AuthorshipOrigin>('all');
   const [fileQuery, setFileQuery] = useState('');
   const [rescanning, setRescanning] = useState(false);
+  const [showUpdateConfirm, setShowUpdateConfirm] = useState(false);
+  const [updatingClient, setUpdatingClient] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showUpdateConfirm || updatingClient) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowUpdateConfirm(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showUpdateConfirm, updatingClient]);
 
   const filteredAuthorshipRows = useMemo(() => {
     if (!activeAuthorship) return [];
@@ -81,6 +97,23 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
     }
   };
 
+  const handleForceUpdate = async () => {
+    setUpdatingClient(true);
+    setUpdateError(null);
+    try {
+      const result = await clearClientCachesAndWorkers();
+      if (result.errors.length > 0) {
+        setUpdateError(result.errors.join(' '));
+        setUpdatingClient(false);
+        return;
+      }
+      reloadWithCacheBust();
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+      setUpdatingClient(false);
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-6">
       <div className="max-w-4xl mx-auto space-y-6">
@@ -89,7 +122,9 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
             Projects Manager
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Switch active writing projects, initialize new Git-backed project folders, or delete projects. Switching resets open tabs and re-pins the Project Graph.
+            {activeProjectName
+              ? 'Switch active writing projects, initialize new Git-backed project folders, or delete projects. Switching resets open tabs and re-pins the Project Graph.'
+              : 'Select a project to open, initialize a new Git-backed project folder, or delete projects.'}
           </p>
         </div>
 
@@ -203,9 +238,13 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
                       type="button"
                       disabled={busy}
                       onClick={() => onSwitchProject(proj.name)}
-                      className="rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      className={
+                        activeProjectName
+                          ? 'rounded-md border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                          : 'rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 cursor-pointer'
+                      }
                     >
-                      Switch to {proj.name}
+                      {activeProjectName ? `Switch to ${proj.name}` : `Open ${proj.name}`}
                     </button>
                   )}
                   <button
@@ -390,6 +429,37 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
             </div>
           </section>
         )}
+
+        {/* App Updates & Cache Maintenance */}
+        <section
+          data-testid="app-updates-section"
+          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              App Updates &amp; Cache
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
+              Clear cached app files in this browser, refresh the service worker, and reload the latest version. Server-side projects and your theme preference are preserved.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="force-update-app-button"
+            disabled={busy || updatingClient}
+            onClick={() => {
+              setUpdateError(null);
+              setShowUpdateConfirm(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${updatingClient ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            Force Update App
+          </button>
+        </section>
       </div>
 
       {/* Delete Confirmation Modal */}
@@ -426,6 +496,82 @@ export const ProjectsTool: React.FC<ProjectsToolProps> = ({
                 className="rounded-md bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
               >
                 {busy ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Force Update Confirmation Modal */}
+      {showUpdateConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !updatingClient) {
+              setShowUpdateConfirm(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="force-update-title"
+            data-testid="force-update-modal"
+            className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xl"
+          >
+            <h3
+              id="force-update-title"
+              className="text-base font-semibold text-slate-900 dark:text-slate-100"
+            >
+              Force Update Stagecraft?
+            </h3>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              This clears all cached app assets in this browser, updates and unregisters the service worker, and reloads the app fresh from the server.
+            </p>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Your server-side projects, files, Git history, and saved theme preference will not be affected.
+            </p>
+
+            {updateError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-3 py-2 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+              >
+                {updateError}
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={updatingClient}
+                onClick={() => setShowUpdateConfirm(false)}
+                className="rounded-md border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                Cancel
+              </button>
+              {updateError && (
+                <button
+                  type="button"
+                  disabled={updatingClient}
+                  onClick={() => reloadWithCacheBust()}
+                  className="rounded-md border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  Reload Anyway
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="confirm-force-update-button"
+                disabled={updatingClient}
+                onClick={handleForceUpdate}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${updatingClient ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {updatingClient ? 'Updating...' : 'Clear Cache & Reload'}
               </button>
             </div>
           </div>
