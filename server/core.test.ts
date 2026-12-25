@@ -1576,8 +1576,63 @@ test('LoremIpsumBackend and OllamaBackend support running without any initial us
     assert.equal(out.output, 'Started from instructions.');
     assert.equal(capturedMessages.length, 2);
     assert.equal(capturedMessages[0].role, 'system');
+    assert.equal(capturedMessages[0].content, 'Task instructions here.');
     assert.equal(capturedMessages[1].role, 'user');
+    assert.ok(
+      capturedMessages[1].content.includes('--- BEGIN FILE: notes.md ---'),
+      'Expected context file header inside user message'
+    );
+    assert.ok(
+      capturedMessages[1].content.includes('Context note.'),
+      'Expected context file body inside user message'
+    );
     assert.match(capturedMessages[1].content, /system instructions/i);
+
+    // Multi-turn history starting with assistant (e.g., after an empty-prompt first turn)
+    await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Task instructions here.',
+        contextFiles: [{ name: 'outline.md', content: 'Harbor mystery brief.' }],
+        prompt: 'What next?',
+        history: [{ role: 'assistant', content: 'Initial questions.', timestamp: '2026-01-01T00:00:00Z' }],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 256,
+      },
+      () => {}
+    );
+    assert.deepEqual(
+      capturedMessages.map((m) => m.role),
+      ['system', 'user', 'assistant', 'user']
+    );
+    assert.ok(capturedMessages[1].content.includes('Harbor mystery brief.'));
+    assert.equal(capturedMessages[3].content, 'What next?');
+
+    // Multi-turn history starting with user prepends context to first user turn (strict alternation)
+    await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Task instructions here.',
+        contextFiles: [{ name: 'outline.md', content: 'Harbor mystery brief.' }],
+        prompt: 'Follow-up note.',
+        history: [
+          { role: 'user', content: 'First prompt.', timestamp: '2026-01-01T00:00:00Z' },
+          { role: 'assistant', content: 'First reply.', timestamp: '2026-01-01T00:00:01Z' },
+        ],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 256,
+      },
+      () => {}
+    );
+    assert.deepEqual(
+      capturedMessages.map((m) => m.role),
+      ['system', 'user', 'assistant', 'user']
+    );
+    assert.ok(capturedMessages[1].content.includes('Harbor mystery brief.'));
+    assert.ok(capturedMessages[1].content.includes('First prompt.'));
+    assert.equal(capturedMessages[3].content, 'Follow-up note.');
   } finally {
     globalThis.fetch = originalFetch;
   }

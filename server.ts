@@ -133,6 +133,20 @@ async function loadContextFiles(
   return loaded;
 }
 
+function logContextDispatch(
+  label: string,
+  backendId: string,
+  model: string,
+  files: Array<{ name: string; content: string }>
+): void {
+  if (files.length === 0) {
+    console.log(`[context] ${label} -> ${backendId}/${model}: 0 context files`);
+    return;
+  }
+  const summary = files.map((f) => `${f.name} (${f.content.length} chars)`).join(', ');
+  console.log(`[context] ${label} -> ${backendId}/${model}: ${files.length} file(s) [${summary}]`);
+}
+
 function sendError(res: express.Response, err: unknown) {
   const status = getErrorStatus(err);
   const message = err instanceof Error ? err.message : String(err);
@@ -680,6 +694,7 @@ async function createApp() {
 
       const activeHistory = history.filter((m) => !m.excludedFromHistory);
       const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
+      logContextDispatch(toolId, backendId, effectiveModel, loadedFiles);
       const result = await backend.generate({
         model: effectiveModel,
         systemPrompt: composedSystemPrompt,
@@ -852,6 +867,7 @@ async function createApp() {
 
       const activeHistory = history.filter((m) => !m.excludedFromHistory);
       const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
+      logContextDispatch(toolId, backendId, effectiveModel, loadedFiles);
       const result = await backend.generateStream(
         {
           model: effectiveModel,
@@ -1245,6 +1261,7 @@ async function createApp() {
         effectiveTaskInstruction
       );
 
+      logContextDispatch(`beat_${beatIndex}`, backendId, effectiveModel, contextFiles);
       const result = await backend.generate({
         model: effectiveModel,
         systemPrompt: composedSystemPrompt,
@@ -1397,6 +1414,7 @@ async function createApp() {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
+      logContextDispatch(`beat_${beatIndex}`, backendId, effectiveModel, contextFiles);
       const result = await backend.generateStream(
         {
           model: effectiveModel,

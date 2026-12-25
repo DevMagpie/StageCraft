@@ -814,6 +814,16 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               })()}
             </div>
 
+            {activeRun && activeRun.contextFiles && activeRun.contextFiles.length > 0 && (
+              <div
+                data-testid="ai-run-context-summary"
+                className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate"
+                title={activeRun.contextFiles.join(', ')}
+              >
+                Context sent ({activeRun.contextFiles.length}): {activeRun.contextFiles.join(', ')}
+              </div>
+            )}
+
             {/* Warning Banner with Quick Continue Actions */}
             {activeRun?.hasWarning && (
               <div

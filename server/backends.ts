@@ -911,40 +911,63 @@ export class OllamaBackend implements LLMBackend {
   private buildMessages(request: BackendGenerateRequest) {
     const contextSection =
       request.contextFiles.length > 0
-        ? request.contextFiles
-            .map((f) => `--- FILE: ${f.name} ---\n${f.content}`)
-            .join('\n\n')
+        ? [
+            'Attached Context Files (provided source material — reference these directly):',
+            ...request.contextFiles.map(
+              (f) =>
+                `--- BEGIN FILE: ${f.name} ---\n${f.content.trimEnd()}\n--- END FILE: ${f.name} ---`
+            ),
+          ].join('\n\n')
         : '';
 
-    const activeHistory = request.history.filter((m) => !m.excludedFromHistory);
+    const activeHistory = request.history
+      .filter((m) => !m.excludedFromHistory)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       {
         role: 'system',
-        content: contextSection
-          ? `${request.systemPrompt}\n\nStage Context Files:\n${contextSection}`
-          : request.systemPrompt,
+        content: request.systemPrompt,
       },
-      ...activeHistory.map((m) => ({
-        role: m.role,
-        content: m.content,
-      })),
     ];
 
     const trimmedPrompt = request.prompt.trim();
-    if (trimmedPrompt || request.forceContinue) {
-      const userContent = trimmedPrompt || 'Continue anyway.';
+    const hasCurrentUserTurn = Boolean(trimmedPrompt || request.forceContinue);
+
+    if (activeHistory.length === 0) {
+      const userBody = hasCurrentUserTurn
+        ? request.forceContinue
+          ? `${trimmedPrompt || 'Continue anyway.'}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
+          : trimmedPrompt
+        : 'Proceed using the system instructions, task instructions, and the attached context files above.';
       messages.push({
         role: 'user',
-        content: request.forceContinue
-          ? `${userContent}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
-          : userContent,
+        content: contextSection ? `${contextSection}\n\n${userBody}` : userBody,
       });
-    } else if (activeHistory.length === 0) {
-      messages.push({
-        role: 'user',
-        content:
-          'Proceed using the system instructions, task instructions, and attached context files.',
-      });
+    } else {
+      if (contextSection) {
+        if (activeHistory[0].role === 'user') {
+          activeHistory[0] = {
+            role: 'user',
+            content: `${contextSection}\n\n${activeHistory[0].content}`,
+          };
+        } else {
+          messages.push({ role: 'user', content: contextSection });
+        }
+      }
+      messages.push(...activeHistory);
+      if (hasCurrentUserTurn) {
+        const userContent = trimmedPrompt || 'Continue anyway.';
+        messages.push({
+          role: 'user',
+          content: request.forceContinue
+            ? `${userContent}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
+            : userContent,
+        });
+      }
     }
 
     return messages;
