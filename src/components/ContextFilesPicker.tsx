@@ -273,9 +273,12 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
         </div>
       )}
 
-      {/* Selected attachments summary */}
+      {/* Single unified list of attached context files (all sent identically to the model) */}
       {selectedPaths.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
+        <div
+          data-testid={`${testId}-attached`}
+          className="flex flex-wrap gap-1.5"
+        >
           {selectedPaths.map((relPath) => {
             const label = relPath.split('/').pop() || relPath;
             const isLocal =
@@ -310,32 +313,36 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
         </div>
       )}
 
-      {/* Quick toggle row for files directly inside the current stage */}
-      {!browserOpen && currentStageFiles.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 pt-0.5">
-          {currentStageFiles.map((f) => {
-            const checked = selectedPaths.includes(f.relativePath);
-            return (
-              <label
+      {/* Quick-add buttons only for current-stage files not yet attached (never duplicates attached chips) */}
+      {!browserOpen && (() => {
+        const unselectedStageFiles = currentStageFiles.filter(
+          (f) => !selectedPaths.includes(f.relativePath)
+        );
+        if (unselectedStageFiles.length === 0) return null;
+        return (
+          <div
+            data-testid={`${testId}-available`}
+            className="flex flex-wrap items-center gap-1.5 pt-0.5"
+          >
+            <span className="text-[10px] uppercase tracking-wide text-slate-400 dark:text-slate-500 mr-0.5">
+              In stage:
+            </span>
+            {unselectedStageFiles.map((f) => (
+              <button
                 key={f.relativePath}
-                className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-mono cursor-pointer transition-colors ${
-                  checked
-                    ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                }`}
+                type="button"
+                title={`Attach ${f.relativePath}`}
+                aria-label={`Add ${f.relativePath} to context`}
+                onClick={() => togglePath(f.relativePath)}
+                className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer transition-colors"
               >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => togglePath(f.relativePath)}
-                  className="rounded border-slate-300 dark:border-slate-700"
-                />
+                <span aria-hidden="true">+</span>
                 <span>{f.name}</span>
-              </label>
-            );
-          })}
-        </div>
-      )}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       {!browserOpen && currentStageFiles.length === 0 && selectedPaths.length === 0 && (
         <p className="text-[11px] text-slate-500 dark:text-slate-400">

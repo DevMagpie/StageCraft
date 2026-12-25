@@ -111,7 +111,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       const currentStageFiles = filesRes.files.filter(
         (f) => f.sourceType === 'stage-file' && f.stagePath === stagePath
       );
-      setSelectedContextFiles(currentStageFiles.slice(0, 3).map((f) => f.relativePath));
+      const availableSet = new Set(filesRes.files.map((f) => f.relativePath));
       if (instRes?.instructions) {
         setInstructionDefaults(instRes.instructions);
         setBaseInstruction(instRes.instructions.baseInstruction);
@@ -120,6 +120,14 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       setRuns(runsRes.runs);
       if (runsRes.runs.length > 0) {
         const latest = runsRes.runs[0];
+        const restoredContext = Array.from(
+          new Set((latest.contextFiles ?? []).filter((p) => availableSet.has(p)))
+        );
+        setSelectedContextFiles(
+          restoredContext.length > 0
+            ? restoredContext
+            : currentStageFiles.slice(0, 3).map((f) => f.relativePath)
+        );
         setActiveRun(latest);
         setManualDraft(latest.output);
         if (latest.systemInstruction !== undefined) {
@@ -128,6 +136,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         if (latest.taskInstruction !== undefined) {
           setTaskInstruction(latest.taskInstruction);
         }
+      } else {
+        setSelectedContextFiles(currentStageFiles.slice(0, 3).map((f) => f.relativePath));
       }
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -519,6 +529,13 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     setActiveRun(run);
     setManualDraft(run.output);
     setPrompt(run.prompt);
+    const availableSet = new Set(projectContextFiles.map((f) => f.relativePath));
+    const restoredContext = Array.from(
+      new Set((run.contextFiles ?? []).filter((p) => availableSet.has(p)))
+    );
+    if (restoredContext.length > 0) {
+      setSelectedContextFiles(restoredContext);
+    }
     if (run.systemInstruction !== undefined) {
       setBaseInstruction(run.systemInstruction);
     } else if (instructionDefaults) {
@@ -817,7 +834,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             {activeRun && activeRun.contextFiles && activeRun.contextFiles.length > 0 && (
               <div
                 data-testid="ai-run-context-summary"
-                className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate"
+                className="text-[11px] text-slate-500 dark:text-slate-400 font-mono break-words"
                 title={activeRun.contextFiles.join(', ')}
               >
                 Context sent ({activeRun.contextFiles.length}): {activeRun.contextFiles.join(', ')}

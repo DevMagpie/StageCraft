@@ -1638,6 +1638,97 @@ test('LoremIpsumBackend and OllamaBackend support running without any initial us
   }
 });
 
+test('stage notes.md and manually added root outline.md are both loaded and included in Ollama message chain', async () => {
+  const { OllamaBackend } = await import('./backends');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-both-ctx-'));
+  const originalFetch = globalThis.fetch;
+  let capturedMessages: Array<{ role: string; content: string }> = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/api/ps')) {
+      return new Response(JSON.stringify({ models: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/chat')) {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      capturedMessages = parsed.messages;
+      return new Response(
+        JSON.stringify({ message: { content: 'Read both files.' }, done: true }) + '\n',
+        { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const projectDir = path.join(tmpDir, 'BothCtxBook');
+    const st0Dir = path.join(projectDir, 'St_0', '0');
+    await fs.mkdir(st0Dir, { recursive: true });
+    await fs.writeFile(path.join(projectDir, 'outline.md'), '# Root Outline\nSecret brass bell.', 'utf8');
+    await fs.writeFile(path.join(st0Dir, 'notes.md'), '# Stage Notes\nTide timing question.', 'utf8');
+
+    const loaded = await Promise.all([
+      readProjectContextFile(tmpDir, 'BothCtxBook', 'St_0/0', 'St_0/0/notes.md'),
+      readProjectContextFile(tmpDir, 'BothCtxBook', 'St_0/0', 'outline.md'),
+    ]);
+    assert.deepEqual(loaded.map((f) => f.name), ['St_0/0/notes.md', 'outline.md']);
+
+    const ollama = new OllamaBackend('ollama_both_ctx', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:11434',
+      default_model: 'llama3.1:8b',
+      timeout_ms: 5000,
+    });
+
+    // Empty-prompt first turn
+    await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Premise interview instructions.',
+        contextFiles: loaded,
+        prompt: '',
+        history: [],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 256,
+      },
+      () => {}
+    );
+    assert.deepEqual(capturedMessages.map((m) => m.role), ['system', 'user']);
+    assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: St_0/0/notes.md ---'));
+    assert.ok(capturedMessages[1].content.includes('Tide timing question.'));
+    assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: outline.md ---'));
+    assert.ok(capturedMessages[1].content.includes('Secret brass bell.'));
+
+    // Follow-up turn after empty-prompt first turn
+    await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Premise interview instructions.',
+        contextFiles: loaded,
+        prompt: 'Compare both files.',
+        history: [{ role: 'assistant', content: 'Initial questions.', timestamp: '2026-01-01T00:00:00Z' }],
+        temperature: 0.7,
+        numCtx: 4096,
+        maxTokens: 256,
+      },
+      () => {}
+    );
+    assert.deepEqual(capturedMessages.map((m) => m.role), ['system', 'user', 'assistant', 'user']);
+    assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: St_0/0/notes.md ---'));
+    assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: outline.md ---'));
+    assert.equal(capturedMessages[3].content, 'Compare both files.');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('excludedFromHistory drops messages from context budget and AI backend payloads while preserving them in meta.yaml', async () => {
   const { OllamaBackend } = await import('./backends');
   const { updateToolRunMessageExclusion } = await import('./projectStore');
