@@ -1563,3 +1563,147 @@ test('LoremIpsumBackend and OllamaBackend support running without any initial us
     globalThis.fetch = originalFetch;
   }
 });
+
+test('excludedFromHistory drops messages from context budget and AI backend payloads while preserving them in meta.yaml', async () => {
+  const { OllamaBackend } = await import('./backends');
+  const { updateToolRunMessageExclusion } = await import('./projectStore');
+
+  // 1. Context budget excludes flagged messages
+  const withAll = calculateContextBreakdown({
+    maxContextTokens: 4096,
+    systemPrompt: 'Sys',
+    selectedFiles: [],
+    prompt: 'Next turn',
+    historyMessages: [
+      { role: 'user', content: 'Keep this message in history.' },
+      { role: 'assistant', content: 'Drop this long forgotten tangent from the prompt budget completely.' },
+    ],
+  });
+  const withExcluded = calculateContextBreakdown({
+    maxContextTokens: 4096,
+    systemPrompt: 'Sys',
+    selectedFiles: [],
+    prompt: 'Next turn',
+    historyMessages: [
+      { role: 'user', content: 'Keep this message in history.' },
+      {
+        role: 'assistant',
+        content: 'Drop this long forgotten tangent from the prompt budget completely.',
+        excludedFromHistory: true,
+      },
+    ],
+  });
+  assert.ok(withExcluded.promptAndHistoryTokens < withAll.promptAndHistoryTokens);
+
+  // 2. OllamaBackend filters excluded messages out of /api/chat payload
+  const originalFetch = globalThis.fetch;
+  let capturedMessages: Array<{ role: string; content: string }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith('/api/ps')) {
+      return new Response(JSON.stringify({ models: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/chat')) {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      capturedMessages = parsed.messages;
+      return new Response(
+        JSON.stringify({ message: { content: 'Acknowledged.' }, done: true }) + '\n',
+        { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ollama = new OllamaBackend('ollama_excl_test', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:11434',
+      default_model: 'llama3.1:8b',
+      timeout_ms: 5000,
+    });
+    await ollama.generateStream(
+      {
+        model: 'llama3.1:8b',
+        systemPrompt: 'Sys',
+        contextFiles: [],
+        prompt: 'Follow up',
+        history: [
+          { role: 'user', content: 'Visible turn', timestamp: '2026-01-01T00:00:00Z' },
+          {
+            role: 'assistant',
+            content: 'Hidden tangent',
+            timestamp: '2026-01-01T00:00:01Z',
+            excludedFromHistory: true,
+          },
+        ],
+        temperature: 0.5,
+        numCtx: 4096,
+        maxTokens: 128,
+      },
+      () => {}
+    );
+    assert.deepEqual(
+      capturedMessages.map((m) => m.content),
+      ['Sys', 'Visible turn', 'Follow up']
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 3. Persistence in meta.yaml toggles single and all messages cleanly
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-histexcl-'));
+  try {
+    await createProject(tmpDir, 'HistBook', true);
+    const now = new Date().toISOString();
+    const saved = await saveToolRun(tmpDir, 'HistBook', 'St_0/0', 'interactive_notes_ai', 'To_', {
+      toolId: 'interactive_notes_ai',
+      prefix: 'To_',
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      prompt: 'First prompt',
+      output: 'First reply',
+      hasWarning: false,
+      contextFiles: [],
+      messages: [
+        { role: 'user', content: 'First prompt', timestamp: now },
+        { role: 'assistant', content: 'First reply', timestamp: now },
+      ],
+      tokenUsage: { promptTokens: 5, completionTokens: 5, totalTokens: 10, maxContextTokens: 4096 },
+    });
+
+    const excludedOne = await updateToolRunMessageExclusion({
+      projectsDir: tmpDir,
+      projectName: 'HistBook',
+      stagePath: 'St_0/0',
+      rawToolId: 'interactive_notes_ai',
+      prefix: 'To_',
+      runIndex: saved.run.runIndex,
+      messageIndex: 1,
+      excluded: true,
+    });
+    assert.equal(excludedOne.run.messages[0].excludedFromHistory, undefined);
+    assert.equal(excludedOne.run.messages[1].excludedFromHistory, true);
+    assert.equal(excludedOne.run.messages.length, 2);
+
+    const includedAll = await updateToolRunMessageExclusion({
+      projectsDir: tmpDir,
+      projectName: 'HistBook',
+      stagePath: 'St_0/0',
+      rawToolId: 'interactive_notes_ai',
+      prefix: 'To_',
+      runIndex: saved.run.runIndex,
+      excluded: false,
+    });
+    assert.equal(includedAll.run.messages[1].excludedFromHistory, undefined);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

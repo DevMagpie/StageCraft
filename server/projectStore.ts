@@ -65,12 +65,15 @@ Maren Solis records a repeating three-beat acoustic signal beneath the fog-bound
 - Keep dialogue sparse and subtext-heavy.
 `;
 
-const STARTER_STYLE_YAML = `pov: "close third-person"
-tense: "past"
-tone: "grounded, atmospheric, restrained"
-avoid:
-  - "over-explaining mysteries too early"
-  - "purple prose"
+const STARTER_STYLE_MD = `# Style Guide (St_0/0)
+
+- **POV:** Close third-person
+- **Tense:** Past
+- **Tone:** Grounded, atmospheric, restrained
+
+## Avoid
+- Over-explaining mysteries too early
+- Purple prose
 `;
 
 export async function ensureStarterProject(projectsDir: string): Promise<void> {
@@ -168,31 +171,36 @@ export async function createProject(
     }
 
     await fs.writeFile(path.join(st0, 'premise.md'), STARTER_PREMISE, 'utf8');
-    await fs.writeFile(path.join(st0, 'style_guide.yaml'), STARTER_STYLE_YAML, 'utf8');
+    await fs.writeFile(path.join(st0, 'style_guide.md'), STARTER_STYLE_MD, 'utf8');
     await fs.writeFile(
       path.join(st1, 'macro_narrative.md'),
       '# Macro Outline (St_1/0)\n\nAct I: Discovery of the pulse. Act II: Mapping the submerged wreck. Act III: Reckoning with the harbor archive.\n',
       'utf8'
     );
     await fs.writeFile(
-      path.join(st2, 'plot_points.yaml'),
-      YAML.stringify({
-        milestones: [
-          { id: 'PP_1', summary: 'Maren logs the first anomalous three-beat signal.' },
-          { id: 'PP_2', summary: 'Capt. Vane warns her off the southern sounding line.' },
-        ],
-      }),
+      path.join(st2, 'plot_points.md'),
+      [
+        '# High-Level Plot Points (St_2/0)',
+        '',
+        '- **PP_1:** Maren logs the first anomalous three-beat signal.',
+        '- **PP_2:** Capt. Vane warns her off the southern sounding line.',
+        '',
+      ].join('\n'),
       'utf8'
     );
     await fs.writeFile(
-      path.join(st3, 'world_index.yaml'),
-      YAML.stringify({
-        locations: [{ name: 'Port Veridian', notes: 'Terraced basalt cliffs over a deep-water sound.' }],
-        characters: [
-          { name: 'Maren Solis', role: 'Acoustic archivist' },
-          { name: 'Capt. Tomas Vane', role: 'Harbor pilot' },
-        ],
-      }),
+      path.join(st3, 'world_index.md'),
+      [
+        '# World Index (St_3/0)',
+        '',
+        '## Locations',
+        '- **Port Veridian:** Terraced basalt cliffs over a deep-water sound.',
+        '',
+        '## Characters',
+        '- **Maren Solis:** Acoustic archivist',
+        '- **Capt. Tomas Vane:** Harbor pilot',
+        '',
+      ].join('\n'),
       'utf8'
     );
     await fs.writeFile(
@@ -201,13 +209,25 @@ export async function createProject(
       'utf8'
     );
     await fs.writeFile(
-      path.join(st5, 'arc_plot_points.yaml'),
-      YAML.stringify({ plot_points: ['Signal detected at dawn', 'Vane confronts Maren on the pier'] }),
+      path.join(st5, 'arc_plot_points.md'),
+      [
+        '# Arc Plot Points (St_5/0)',
+        '',
+        '- Signal detected at dawn',
+        '- Vane confronts Maren on the pier',
+        '',
+      ].join('\n'),
       'utf8'
     );
     await fs.writeFile(
-      path.join(st6, 'arc_characters.yaml'),
-      YAML.stringify({ active_cast: ['Maren Solis', 'Capt. Tomas Vane'] }),
+      path.join(st6, 'arc_characters.md'),
+      [
+        '# Arc Cast Roster (St_6/0)',
+        '',
+        '- Maren Solis',
+        '- Capt. Tomas Vane',
+        '',
+      ].join('\n'),
       'utf8'
     );
     await fs.writeFile(
@@ -216,8 +236,15 @@ export async function createProject(
       'utf8'
     );
     await fs.writeFile(
-      path.join(st8, 'chapter_plot_points.yaml'),
-      YAML.stringify({ events: ['Pier arrival', 'Drum chart anomaly', 'Vane’s quiet warning'] }),
+      path.join(st8, 'chapter_plot_points.md'),
+      [
+        '# Chapter Plot Points (St_8/0)',
+        '',
+        '1. Pier arrival',
+        '2. Drum chart anomaly',
+        '3. Vane’s quiet warning',
+        '',
+      ].join('\n'),
       'utf8'
     );
     await fs.writeFile(
@@ -1095,3 +1122,68 @@ export async function dismissRunUpwardWarning(
     relativeToProject: path.relative(projectDir, runDir),
   };
 }
+
+export async function updateToolRunMessageExclusion(params: {
+  projectsDir: string;
+  projectName: string;
+  stagePath: string;
+  rawToolId: string;
+  prefix: 'To_' | 'Sp_';
+  runIndex: number;
+  messageIndex?: number;
+  excluded: boolean;
+}): Promise<{ run: SavedRunRecord; relativeToProject: string }> {
+  const validName = validateProjectName(params.projectName);
+  const projectDir = assertPathInside(params.projectsDir, path.join(params.projectsDir, validName));
+  const stageDir = resolveStageDirectory(projectDir, params.stagePath);
+  const folderName = validateToolOrStepFolderName(params.rawToolId, params.prefix);
+  const runDir = assertPathInside(stageDir, path.join(stageDir, folderName, String(params.runIndex)));
+  const metaPath = path.join(runDir, 'meta.yaml');
+  const meta = (YAML.parse(await fs.readFile(metaPath, 'utf8')) ?? {}) as SavedRunRecord;
+  const output = await fs.readFile(path.join(runDir, 'output.md'), 'utf8').catch(() => '');
+
+  const currentMessages = Array.isArray(meta.messages) ? meta.messages : [];
+  let updatedMessages = currentMessages;
+
+  if (params.messageIndex === undefined) {
+    updatedMessages = currentMessages.map((msg) => {
+      if (params.excluded) {
+        return { ...msg, excludedFromHistory: true };
+      }
+      const next = { ...msg };
+      delete next.excludedFromHistory;
+      return next;
+    });
+  } else {
+    if (
+      !Number.isInteger(params.messageIndex) ||
+      params.messageIndex < 0 ||
+      params.messageIndex >= currentMessages.length
+    ) {
+      throw new Error(`Invalid message index ${params.messageIndex}.`);
+    }
+    updatedMessages = currentMessages.map((msg, idx) => {
+      if (idx !== params.messageIndex) return msg;
+      if (params.excluded) {
+        return { ...msg, excludedFromHistory: true };
+      }
+      const next = { ...msg };
+      delete next.excludedFromHistory;
+      return next;
+    });
+  }
+
+  const updatedMeta: Omit<SavedRunRecord, 'output'> = {
+    ...meta,
+    runIndex: params.runIndex,
+    folderName: `${folderName}/${params.runIndex}`,
+    messages: updatedMessages,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.writeFile(metaPath, YAML.stringify(updatedMeta), 'utf8');
+  return {
+    run: { ...updatedMeta, output },
+    relativeToProject: path.relative(projectDir, runDir),
+  };
+}
+

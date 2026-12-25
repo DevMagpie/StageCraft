@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   Edit3,
+  Eye,
+  EyeOff,
   FileOutput,
   History,
   Send,
@@ -349,6 +351,44 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       forceContinue: continueAnyway,
       existingRunIndex: activeRun.runIndex,
     });
+  };
+
+  const handleToggleMessageExcluded = async (messageIndex: number, excluded: boolean) => {
+    if (!activeRun) return;
+    setError(null);
+    try {
+      const res = await api.setRunMessageExcluded(projectName, activeRun.runIndex, messageIndex, {
+        stagePath,
+        toolId,
+        prefix,
+        excluded,
+      });
+      setActiveRun(res.run);
+      setRuns((prev) =>
+        prev.map((r) => (r.runIndex === res.run.runIndex ? res.run : r))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleIncludeAllMessages = async () => {
+    if (!activeRun) return;
+    setError(null);
+    try {
+      const res = await api.setAllRunMessagesExcluded(projectName, activeRun.runIndex, {
+        stagePath,
+        toolId,
+        prefix,
+        excluded: false,
+      });
+      setActiveRun(res.run);
+      setRuns((prev) =>
+        prev.map((r) => (r.runIndex === res.run.runIndex ? res.run : r))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSetRunStatus = async (status: 'accepted' | 'rejected') => {
@@ -849,58 +889,134 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             {/* Conversation Log: always visible in Interactive mode, and shown in Single-Shot whenever messages exist */}
             {activeRun &&
               activeRun.messages.length > 0 &&
-              (interactiveMode || activeRun.messages.length > 2) && (
-                <div
-                  data-testid="ai-chat-log"
-                  className="space-y-2.5 max-h-80 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3"
-                >
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Conversation Log ({activeRun.messages.length})
-                  </div>
-                  {activeRun.messages.map((msg, idx) => {
-                    const isHuman = msg.role === 'user';
-                    return (
-                      <div
-                        key={`${msg.timestamp}-${idx}`}
-                        data-testid={isHuman ? 'chat-msg-human' : 'chat-msg-ai'}
-                        className={`rounded-md border px-3 py-2.5 space-y-1.5 ${
-                          isHuman
-                            ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/60 dark:bg-blue-950/30 border-l-2 border-l-blue-500'
-                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 border-l-2 border-l-slate-400 dark:border-l-slate-600'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
+              (interactiveMode || activeRun.messages.length > 2) && (() => {
+                const excludedCount = activeRun.messages.filter((m) => m.excludedFromHistory).length;
+                return (
+                  <div
+                    data-testid="ai-chat-log"
+                    className="space-y-2.5 max-h-80 overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        <span>Conversation Log ({activeRun.messages.length})</span>
+                        {excludedCount > 0 && (
                           <span
-                            className={`inline-flex items-center gap-1.5 font-semibold ${
-                              isHuman
-                                ? 'text-blue-800 dark:text-blue-300'
-                                : 'text-slate-700 dark:text-slate-300'
+                            data-testid="chat-excluded-count"
+                            className="normal-case tracking-normal font-medium text-amber-700 dark:text-amber-400"
+                          >
+                            · {excludedCount} excluded from history
+                          </span>
+                        )}
+                      </div>
+                      {excludedCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={running}
+                          onClick={handleIncludeAllMessages}
+                          className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 cursor-pointer"
+                        >
+                          Include all
+                        </button>
+                      )}
+                    </div>
+                    {activeRun.messages.map((msg, idx) => {
+                      const isHuman = msg.role === 'user';
+                      const isExcluded = Boolean(msg.excludedFromHistory);
+                      return (
+                        <div
+                          key={`${msg.timestamp}-${idx}`}
+                          data-testid={isHuman ? 'chat-msg-human' : 'chat-msg-ai'}
+                          data-excluded={isExcluded ? 'true' : 'false'}
+                          className={`rounded-md border px-3 py-2.5 space-y-1.5 transition-opacity ${
+                            isExcluded
+                              ? 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-900/40 opacity-65'
+                              : isHuman
+                                ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/60 dark:bg-blue-950/30 border-l-2 border-l-blue-500'
+                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 border-l-2 border-l-slate-400 dark:border-l-slate-600'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span
+                              className={`inline-flex items-center gap-1.5 font-semibold ${
+                                isExcluded
+                                  ? 'text-slate-500 dark:text-slate-400'
+                                  : isHuman
+                                    ? 'text-blue-800 dark:text-blue-300'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {isHuman ? (
+                                <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              )}
+                              <span>{isHuman ? 'Human (Author)' : 'AI Collaborator'}</span>
+                              {isExcluded && (
+                                <span className="text-[10px] font-normal italic text-slate-500 dark:text-slate-400">
+                                  · Not sent to AI
+                                </span>
+                              )}
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                data-testid={`toggle-history-msg-${idx}`}
+                                aria-pressed={isExcluded}
+                                aria-label={
+                                  isExcluded
+                                    ? `Include message ${idx + 1} in AI history`
+                                    : `Exclude message ${idx + 1} from AI history`
+                                }
+                                title={
+                                  isExcluded
+                                    ? 'Excluded from AI history — click to include again'
+                                    : 'Included in AI history — click to exclude from future turns'
+                                }
+                                disabled={running}
+                                onClick={() => handleToggleMessageExcluded(idx, !isExcluded)}
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-50 cursor-pointer ${
+                                  isExcluded
+                                    ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-600 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                {isExcluded ? (
+                                  <>
+                                    <EyeOff className="w-3 h-3" aria-hidden="true" />
+                                    <span>Excluded</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="w-3 h-3" aria-hidden="true" />
+                                    <span>In history</span>
+                                  </>
+                                )}
+                              </button>
+                              {msg.timestamp && (
+                                <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                                  {new Date(msg.timestamp).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div
+                            className={`font-serif text-sm leading-relaxed ${
+                              isExcluded
+                                ? 'text-slate-500 dark:text-slate-400'
+                                : 'text-slate-800 dark:text-slate-200'
                             }`}
                           >
-                            {isHuman ? (
-                              <User className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            ) : (
-                              <Bot className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            )}
-                            <span>{isHuman ? 'Human (Author)' : 'AI Collaborator'}</span>
-                          </span>
-                          {msg.timestamp && (
-                            <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
-                              {new Date(msg.timestamp).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                          )}
+                            <MessageContent content={msg.content} />
+                          </div>
                         </div>
-                        <div className="font-serif text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                          <MessageContent content={msg.content} />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
             {/* Output Viewer or Manual Editor */}
             {isEditingManual ? (

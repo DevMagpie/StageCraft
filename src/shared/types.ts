@@ -351,6 +351,7 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   isWarning?: boolean;
+  excludedFromHistory?: boolean;
 }
 
 export interface UpwardWarning {

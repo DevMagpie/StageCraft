@@ -37,9 +37,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_0_StyleSheet: [
     {
-      fileName: 'style_guide.yaml',
+      fileName: 'style_guide.md',
       label: 'Style Guide',
-      format: 'yaml',
+      format: 'markdown',
       description: 'POV, tense, tone, prose guardrails, and taboo patterns.',
       downstreamLayers: ['St_1', 'St_12'],
       primary: true,
@@ -69,9 +69,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_1_CorePillars: [
     {
-      fileName: 'world_pillars.yaml',
+      fileName: 'world_pillars.md',
       label: 'Core World Pillars',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Non-negotiable world rules, constraints, and macro conflicts.',
       downstreamLayers: ['St_3', 'St_4'],
       primary: true,
@@ -91,9 +91,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_2 — High-Level Plot Points
   Sp_2_PlotPointDraft: [
     {
-      fileName: 'plot_points.yaml',
+      fileName: 'plot_points.md',
       label: 'High-Level Plot Points',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Ordered story-wide milestones with cause/effect and setup/payoff links.',
       downstreamLayers: ['St_4', 'St_5'],
       primary: true,
@@ -101,9 +101,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_2_SubplotWeave: [
     {
-      fileName: 'subplots.yaml',
+      fileName: 'subplots.md',
       label: 'Subplot Weave',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Secondary arcs and foreshadowing threads aligned to macro milestones.',
       downstreamLayers: ['St_4', 'St_5'],
       primary: true,
@@ -111,9 +111,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_2_DeltaSync: [
     {
-      fileName: 'plot_points.yaml',
+      fileName: 'plot_points.md',
       label: 'Updated Plot Points',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Revised high-level milestones incorporating arc drift or altered payoffs.',
       downstreamLayers: ['St_4', 'St_5'],
       primary: true,
@@ -130,9 +130,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_3 — High-Level World Building
   Sp_3_WorldIndex: [
     {
-      fileName: 'world_index.yaml',
+      fileName: 'world_index.md',
       label: 'World Index',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Canonical locations, factions, rules, and chronology.',
       downstreamLayers: ['St_6', 'St_9'],
       primary: true,
@@ -140,9 +140,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_3_CharacterBible: [
     {
-      fileName: 'character_bible.yaml',
+      fileName: 'character_bible.md',
       label: 'Character Bible',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Character arcs, motives, relationships, secrets, and voice markers.',
       downstreamLayers: ['St_6', 'St_9'],
       primary: true,
@@ -162,9 +162,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_4 — Arc Outline
   Sp_4_ArcScope: [
     {
-      fileName: 'arc_scope.yaml',
+      fileName: 'arc_scope.md',
       label: 'Arc Scope Contract',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Entry state, exit state, central question, and covered St_2 milestones.',
       downstreamLayers: ['St_5', 'St_6', 'St_7'],
       primary: true,
@@ -208,9 +208,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_5 — Arc-Level Plot Points
   Sp_5_BeatSequence: [
     {
-      fileName: 'arc_plot_points.yaml',
+      fileName: 'arc_plot_points.md',
       label: 'Arc Plot Points',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Sequenced arc milestones mapped back to parent St_2 plot points.',
       downstreamLayers: ['St_7', 'St_8'],
       primary: true,
@@ -228,9 +228,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   ],
   Sp_5_DeltaSync: [
     {
-      fileName: 'arc_plot_points.yaml',
+      fileName: 'arc_plot_points.md',
       label: 'Updated Arc Plot Points',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Revised arc milestones after chapter divergence.',
       downstreamLayers: ['St_7', 'St_8'],
       primary: true,
@@ -247,17 +247,17 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_6 — Arc-Level World Building
   Sp_6_ExtractCastAndLore: [
     {
-      fileName: 'arc_characters.yaml',
+      fileName: 'arc_characters.md',
       label: 'Arc Cast Roster',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Scoped character entries drawn from St_3 for this arc.',
       downstreamLayers: ['St_9'],
       primary: true,
     },
     {
-      fileName: 'arc_lore.yaml',
+      fileName: 'arc_lore.md',
       label: 'Arc Lore & Locations',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Relevant St_3 world rules/locations plus newly flagged arc entities.',
       downstreamLayers: ['St_9'],
     },
@@ -325,9 +325,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
   // St_8 — Chapter-Level Plot Points
   Sp_8_ChapterEvents: [
     {
-      fileName: 'chapter_plot_points.yaml',
+      fileName: 'chapter_plot_points.md',
       label: 'Chapter Plot Points',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Ordered key chapter events with stakes and character reactions.',
       downstreamLayers: ['St_10'],
       primary: true,
@@ -355,9 +355,9 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
       primary: true,
     },
     {
-      fileName: 'chapter_context_packet.yaml',
+      fileName: 'chapter_context_packet.md',
       label: 'Structured Context Packet',
-      format: 'yaml',
+      format: 'markdown',
       description: 'Structured cast, props, and location reference list for scene/beat tools.',
       downstreamLayers: ['St_10', 'St_11', 'St_12'],
     },

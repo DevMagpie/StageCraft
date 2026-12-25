@@ -390,6 +390,43 @@ export const api = {
       }
     ),
 
+  setRunMessageExcluded: (
+    projectName: string,
+    runIndex: number,
+    messageIndex: number,
+    payload: {
+      stagePath: string;
+      toolId: string;
+      prefix: 'To_' | 'Sp_';
+      excluded: boolean;
+    }
+  ) =>
+    requestJson<{ run: SavedRunRecord }>(
+      `/api/projects/${encodeURIComponent(projectName)}/runs/${runIndex}/messages/${messageIndex}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  setAllRunMessagesExcluded: (
+    projectName: string,
+    runIndex: number,
+    payload: {
+      stagePath: string;
+      toolId: string;
+      prefix: 'To_' | 'Sp_';
+      excluded: boolean;
+    }
+  ) =>
+    requestJson<{ run: SavedRunRecord }>(
+      `/api/projects/${encodeURIComponent(projectName)}/runs/${runIndex}/messages`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   getBeats: (projectName: string, stagePath: string) =>
     requestJson<{ state: BeatWorkspaceState }>(
       `/api/projects/${encodeURIComponent(projectName)}/beats?stagePath=${encodeURIComponent(

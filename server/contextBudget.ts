@@ -14,7 +14,7 @@ export function calculateContextBreakdown(params: {
   overrideSummary?: string;
   selectedFiles: Array<{ name: string; content: string }>;
   prompt: string;
-  historyMessages?: Array<{ role: string; content: string }>;
+  historyMessages?: Array<{ role: string; content: string; excludedFromHistory?: boolean }>;
 }): ContextBreakdown {
   const maxCtx = Math.max(256, Number(params.maxContextTokens) || 4096);
 
@@ -30,6 +30,7 @@ export function calculateContextBreakdown(params: {
   const stageFilesTokens = fileBreakdown.reduce((acc, item) => acc + item.tokens, 0);
 
   const historyText = (params.historyMessages ?? [])
+    .filter((m) => !m.excludedFromHistory)
     .map((m) => `${m.role}: ${m.content}`)
     .join('\n');
   const promptAndHistoryTokens =

@@ -467,7 +467,7 @@ export class LoremIpsumBackend implements LLMBackend {
     const promptText = [
       request.systemPrompt,
       ...request.contextFiles.map((f) => f.content),
-      ...request.history.map((h) => h.content),
+      ...request.history.filter((h) => !h.excludedFromHistory).map((h) => h.content),
       request.prompt,
     ].join('\n');
 
@@ -916,6 +916,7 @@ export class OllamaBackend implements LLMBackend {
             .join('\n\n')
         : '';
 
+    const activeHistory = request.history.filter((m) => !m.excludedFromHistory);
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       {
         role: 'system',
@@ -923,7 +924,7 @@ export class OllamaBackend implements LLMBackend {
           ? `${request.systemPrompt}\n\nStage Context Files:\n${contextSection}`
           : request.systemPrompt,
       },
-      ...request.history.map((m) => ({
+      ...activeHistory.map((m) => ({
         role: m.role,
         content: m.content,
       })),
@@ -938,7 +939,7 @@ export class OllamaBackend implements LLMBackend {
           ? `${userContent}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
           : userContent,
       });
-    } else if (request.history.length === 0) {
+    } else if (activeHistory.length === 0) {
       messages.push({
         role: 'user',
         content:

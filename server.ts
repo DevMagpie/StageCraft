@@ -51,6 +51,7 @@ import {
   readStageFile,
   saveStageOverride,
   saveToolRun,
+  updateToolRunMessageExclusion,
   updateToolRunStatus,
   writeStageFile,
 } from './server/projectStore.ts';
@@ -575,7 +576,7 @@ async function createApp() {
         systemPrompt: composedSystemPrompt,
         selectedFiles: loadedFiles,
         prompt,
-        historyMessages: history,
+        historyMessages: history.filter((m) => !m.excludedFromHistory),
       });
 
       res.json({ breakdown });
@@ -668,13 +669,14 @@ async function createApp() {
         effectiveTaskInstruction
       );
 
+      const activeHistory = history.filter((m) => !m.excludedFromHistory);
       const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
       const result = await backend.generate({
         model: effectiveModel,
         systemPrompt: composedSystemPrompt,
         contextFiles: loadedFiles,
         prompt: effectivePrompt,
-        history,
+        history: activeHistory,
         temperature: Number(settings.values.temperature) || 0.7,
         numCtx: Number(settings.values.num_ctx) || 4096,
         maxTokens: Number(settings.values.max_tokens) || 1024,
@@ -837,6 +839,7 @@ async function createApp() {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
+      const activeHistory = history.filter((m) => !m.excludedFromHistory);
       const effectivePrompt = prompt || (forceContinue ? 'Continue and expand the previous response.' : '');
       const result = await backend.generateStream(
         {
@@ -844,7 +847,7 @@ async function createApp() {
           systemPrompt: composedSystemPrompt,
           contextFiles: loadedFiles,
           prompt: effectivePrompt,
-          history,
+          history: activeHistory,
           temperature: Number(settings.values.temperature) || 0.7,
           numCtx: Number(settings.values.num_ctx) || 4096,
           maxTokens: Number(settings.values.max_tokens) || 1024,
@@ -1071,6 +1074,76 @@ async function createApp() {
           changedPaths: [updated.relativeToProject],
         },
       });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.patch('/api/projects/:name/runs/:runIndex/messages/:messageIndex', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const toolId = String(req.body?.toolId ?? 'single_shot_ai');
+      const prefix: 'To_' | 'Sp_' = req.body?.prefix === 'Sp_' ? 'Sp_' : 'To_';
+      const runIndex = Number(req.params.runIndex);
+      const messageIndex = Number(req.params.messageIndex);
+      const excluded = req.body?.excluded;
+
+      if (!Number.isInteger(runIndex) || runIndex < 0) {
+        res.status(400).json({ error: 'Invalid run index.' });
+        return;
+      }
+      if (!Number.isInteger(messageIndex) || messageIndex < 0) {
+        res.status(400).json({ error: 'Invalid message index.' });
+        return;
+      }
+      if (typeof excluded !== 'boolean') {
+        res.status(400).json({ error: 'excluded must be a boolean.' });
+        return;
+      }
+
+      const updated = await updateToolRunMessageExclusion({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        rawToolId: toolId,
+        prefix,
+        runIndex,
+        messageIndex,
+        excluded,
+      });
+      res.json({ run: updated.run });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.patch('/api/projects/:name/runs/:runIndex/messages', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const toolId = String(req.body?.toolId ?? 'single_shot_ai');
+      const prefix: 'To_' | 'Sp_' = req.body?.prefix === 'Sp_' ? 'Sp_' : 'To_';
+      const runIndex = Number(req.params.runIndex);
+      const excluded = req.body?.excluded;
+
+      if (!Number.isInteger(runIndex) || runIndex < 0) {
+        res.status(400).json({ error: 'Invalid run index.' });
+        return;
+      }
+      if (typeof excluded !== 'boolean') {
+        res.status(400).json({ error: 'excluded must be a boolean.' });
+        return;
+      }
+
+      const updated = await updateToolRunMessageExclusion({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        rawToolId: toolId,
+        prefix,
+        runIndex,
+        excluded,
+      });
+      res.json({ run: updated.run });
     } catch (err) {
       sendError(res, err);
     }
