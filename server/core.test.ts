@@ -890,6 +890,25 @@ test('listProjectContextFiles and readProjectContextFile support cross-stage fil
     assert.equal(flat.name, 'premise.md');
     assert.ok(flat.content.includes('Maren Solis'));
 
+    // Project-root file (returned with no slash by listProjectContextFiles) resolves from nested stages
+    const rootFromSt0 = await readProjectContextFile(tmpDir, 'ContextBook', st0Path, 'outline.md');
+    assert.equal(rootFromSt0.name, 'outline.md');
+    assert.ok(rootFromSt0.content.includes('Harbor Chronicle'));
+    const rootFromSt12 = await readProjectContextFile(tmpDir, 'ContextBook', st12Path, 'outline.md');
+    assert.equal(rootFromSt12.name, 'outline.md');
+    assert.ok(rootFromSt12.content.includes('Harbor Chronicle'));
+
+    // Safe filenames containing spaces or consecutive dots inside the name resolve cleanly
+    await fs.writeFile(path.join(tmpDir, 'ContextBook', 'World Notes..v2 (draft).md'), 'Spaced canon note', 'utf8');
+    const spaced = await readProjectContextFile(
+      tmpDir,
+      'ContextBook',
+      st12Path,
+      'World Notes..v2 (draft).md'
+    );
+    assert.equal(spaced.name, 'World Notes..v2 (draft).md');
+    assert.equal(spaced.content, 'Spaced canon note');
+
     // Cross-stage POSIX path resolves from any stage
     const cross = await readProjectContextFile(tmpDir, 'ContextBook', st12Path, 'St_0/0/premise.md');
     assert.equal(cross.name, 'St_0/0/premise.md');

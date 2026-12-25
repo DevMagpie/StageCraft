@@ -3,19 +3,30 @@
 # Rejected AI drafts and derived scene assemblies (scene_assembled.md) are listed for audit
 # without inflating or double-counting project totals.
 version: 1
-updatedAt: 2026-12-23T17:48:35.827Z
+updatedAt: 2026-12-25T03:24:43.012Z
 summary:
   humanWords: 20
-  aiWords: 231
-  totalWords: 251
-  humanPercent: 8
-  aiPercent: 92
-  trackedFiles: 4
+  aiWords: 411
+  totalWords: 431
+  humanPercent: 5
+  aiPercent: 95
+  trackedFiles: 5
   humanOnlyFiles: 1
-  aiOnlyFiles: 3
+  aiOnlyFiles: 4
   mixedFiles: 0
   excludedRejectedAiWords: 95
 files:
+  St_0/0/Sp_0_PremiseInterview/0/output.md:
+    humanWords: 0
+    aiWords: 180
+    totalWords: 180
+    humanPercent: 0
+    aiPercent: 100
+    origin: ai
+    lastEditedBy: ai
+    fileKind: ai-run
+    updatedAt: 2026-12-25T03:24:43.012Z
+    model: lorem-editorial-v1
   St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0/0/Sp_12_DraftBeat/0/output.md:
     humanWords: 0
     aiWords: 40

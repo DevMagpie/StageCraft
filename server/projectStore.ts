@@ -615,43 +615,58 @@ export async function readProjectContextFile(
   rawRef: string
 ): Promise<{ name: string; content: string }> {
   const ref = rawRef.trim();
-  if (!ref || ref.includes('\\') || ref.includes('..') || ref.startsWith('/')) {
+  if (!ref || ref.includes('\\') || ref.includes('\0') || ref.startsWith('/')) {
+    throw new Error(`Invalid context file reference: ${rawRef}`);
+  }
+
+  const rawSegments = ref.split('/');
+  if (rawSegments.some((seg) => seg === '.' || seg === '..')) {
     throw new Error(`Invalid context file reference: ${rawRef}`);
   }
 
   const validName = validateProjectName(projectName);
   const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
 
-  // Backwards-compatible flat filename resolved inside the current stage folder
+  const readRegularFile = async (baseDir: string, filePath: string, label: string) => {
+    const safeTarget = assertPathInside(baseDir, filePath);
+    const lstat = await fs.lstat(safeTarget);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error(`Invalid context file: ${label}`);
+    }
+    const content = await fs.readFile(safeTarget, 'utf8');
+    return { name: label, content };
+  };
+
+  // Flat filename (no slash): check current stage folder first, then fall back to project root
+  // (listProjectContextFiles returns project-root files like "outline.md" with no slash prefix).
   if (!ref.includes('/')) {
-    const fileName = validateFileName(ref);
-    if (isExcludedContextSegment(fileName)) {
-      throw new Error(`File "${fileName}" cannot be attached as AI context.`);
+    if (isExcludedContextSegment(ref)) {
+      throw new Error(`File "${ref}" cannot be attached as AI context.`);
     }
     const stageDir = resolveStageDirectory(projectDir, stagePath);
-    const fullPath = assertPathInside(stageDir, path.join(stageDir, fileName));
-    const lstat = await fs.lstat(fullPath);
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      throw new Error(`Invalid context file: ${fileName}`);
+    const stageCandidate = path.join(stageDir, ref);
+    try {
+      return await readRegularFile(stageDir, stageCandidate, ref);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' && stageDir !== projectDir) {
+        return await readRegularFile(projectDir, path.join(projectDir, ref), ref);
+      }
+      throw err;
     }
-    const content = await fs.readFile(fullPath, 'utf8');
-    return { name: fileName, content };
   }
 
-  const segments = ref.split('/').filter(Boolean);
+  const segments = rawSegments.filter(Boolean);
+  if (segments.length === 0) {
+    throw new Error(`Invalid context file reference: ${rawRef}`);
+  }
   for (const seg of segments) {
     if (isExcludedContextSegment(seg)) {
       throw new Error(`Path "${ref}" cannot be attached as AI context.`);
     }
   }
   const normalizedRel = segments.join('/');
-  const fullPath = assertPathInside(projectDir, path.join(projectDir, ...segments));
-  const lstat = await fs.lstat(fullPath);
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
-    throw new Error(`Invalid context file: ${normalizedRel}`);
-  }
-  const content = await fs.readFile(fullPath, 'utf8');
-  return { name: normalizedRel, content };
+  return await readRegularFile(projectDir, path.join(projectDir, ...segments), normalizedRel);
 }
 
 export async function writeStageFile(

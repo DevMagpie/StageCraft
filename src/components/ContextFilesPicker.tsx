@@ -1,5 +1,15 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { FilePlus, FolderOpen, Paperclip, Search, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  FilePlus,
+  Folder,
+  FolderOpen,
+  Paperclip,
+  Search,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../api/client';
 import type { ProjectContextFileEntry } from '../shared/types';
 
@@ -40,6 +50,29 @@ function isAncestorPath(candidateStagePath: string, currentStagePath: string): b
   );
 }
 
+function formatFolderPathLabel(folderStagePath: string): string {
+  return folderStagePath || '/ (Project Root)';
+}
+
+function getRelativeToFolder(relPath: string, folderStagePath: string): string {
+  if (folderStagePath && relPath.startsWith(`${folderStagePath}/`)) {
+    return relPath.slice(folderStagePath.length + 1);
+  }
+  return relPath;
+}
+
+function formatEntryKind(file: ProjectContextFileEntry): 'artifact' | 'output' | null {
+  if (file.sourceType !== 'run-output') return null;
+  return file.relativePath.includes('/artifacts/') ? 'artifact' : 'output';
+}
+
+function sortFolderPaths(a: string, b: string): number {
+  const depthA = a ? a.split('/').length : 0;
+  const depthB = b ? b.split('/').length : 0;
+  if (depthA !== depthB) return depthA - depthB;
+  return a.localeCompare(b);
+}
+
 export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
   projectName,
   stagePath,
@@ -53,9 +86,18 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
 }) => {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [openAncestorFolders, setOpenAncestorFolders] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setOpenAncestorFolders({});
+  }, [projectName, stagePath]);
+
+  const toggleAncestorFolder = (folderPath: string) => {
+    setOpenAncestorFolders((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }));
+  };
 
   const currentStageFiles = useMemo(
     () =>
@@ -77,7 +119,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
     onChange(selectedPaths.filter((p) => p !== relPath));
   };
 
-  const filteredGroups = useMemo(() => {
+  const { ancestorFolders, filteredGroups, totalMatches } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = availableFiles.filter((f) => {
       if (!q) return true;
@@ -89,28 +131,46 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
     });
 
     const current: ProjectContextFileEntry[] = [];
-    const ancestors: ProjectContextFileEntry[] = [];
+    const ancestorsByFolder = new Map<string, ProjectContextFileEntry[]>();
     const otherStage: ProjectContextFileEntry[] = [];
-    const outputs: ProjectContextFileEntry[] = [];
+    const otherOutputs: ProjectContextFileEntry[] = [];
 
     for (const f of matches) {
-      if (f.sourceType === 'run-output') {
-        outputs.push(f);
+      if (isAncestorPath(f.stagePath, stagePath)) {
+        const list = ancestorsByFolder.get(f.stagePath) ?? [];
+        list.push(f);
+        ancestorsByFolder.set(f.stagePath, list);
+      } else if (f.sourceType === 'run-output') {
+        otherOutputs.push(f);
       } else if (f.stagePath === stagePath) {
         current.push(f);
-      } else if (isAncestorPath(f.stagePath, stagePath)) {
-        ancestors.push(f);
       } else {
         otherStage.push(f);
       }
     }
 
-    return [
+    const sortedAncestorFolders = Array.from(ancestorsByFolder.entries())
+      .sort(([pathA], [pathB]) => sortFolderPaths(pathA, pathB))
+      .map(([folderPath, items]) => ({
+        folderPath,
+        label: formatFolderPathLabel(folderPath),
+        items: [...items].sort((a, b) => {
+          if (a.sourceType !== b.sourceType) return a.sourceType === 'stage-file' ? -1 : 1;
+          return a.relativePath.localeCompare(b.relativePath);
+        }),
+      }));
+
+    const groups = [
       { key: 'current', label: 'Current Stage', items: current },
-      { key: 'ancestors', label: 'Parent & Ancestor Stages', items: ancestors },
       { key: 'other', label: 'Other Project Files', items: otherStage },
-      { key: 'outputs', label: 'Saved AI Run Outputs', items: outputs },
+      { key: 'outputs', label: 'Other Saved AI Run Outputs', items: otherOutputs },
     ].filter((g) => g.items.length > 0);
+
+    return {
+      ancestorFolders: sortedAncestorFolders,
+      filteredGroups: groups,
+      totalMatches: matches.length,
+    };
   }, [availableFiles, query, stagePath]);
 
   const handleUploadChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -219,8 +279,10 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
           {selectedPaths.map((relPath) => {
             const label = relPath.split('/').pop() || relPath;
             const isLocal =
-              !relPath.includes('/') ||
-              (stagePath !== '' && relPath.startsWith(`${stagePath}/`) && !relPath.slice(stagePath.length + 1).includes('/'));
+              (stagePath === '' && !relPath.includes('/')) ||
+              (stagePath !== '' &&
+                relPath.startsWith(`${stagePath}/`) &&
+                !relPath.slice(stagePath.length + 1).includes('/'));
             const parts = relPath.split('/');
             const shortLabel = isLocal
               ? label
@@ -302,51 +364,205 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
             />
           </div>
 
-          {filteredGroups.length === 0 ? (
+          {totalMatches === 0 ? (
             <div className="py-4 text-center text-xs text-slate-500 dark:text-slate-400 flex flex-col items-center gap-1">
               <FilePlus className="w-4 h-4 text-slate-400" aria-hidden="true" />
               <span>No matching attachable files found in this project.</span>
             </div>
           ) : (
-            <div className="max-h-56 overflow-y-auto space-y-2.5 pr-1">
-              {filteredGroups.map((group) => (
-                <div key={group.key} className="space-y-1">
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    {group.label} ({group.items.length})
-                  </div>
-                  <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                    {group.items.map((f) => {
-                      const checked = selectedPaths.includes(f.relativePath);
-                      return (
-                        <label
-                          key={f.relativePath}
-                          className={`flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
-                            checked ? 'bg-blue-50/50 dark:bg-blue-950/30' : ''
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => togglePath(f.relativePath)}
-                            className="rounded border-slate-300 dark:border-slate-700 shrink-0"
-                          />
-                          <span
-                            title={f.relativePath}
-                            className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate flex-1 min-w-0"
+            <div className="max-h-64 overflow-y-auto space-y-2.5 pr-1">
+              {/* Current Stage first for quick access */}
+              {filteredGroups
+                .filter((g) => g.key === 'current')
+                .map((group) => (
+                  <div key={group.key} className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      {group.label} ({group.items.length})
+                    </div>
+                    <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                      {group.items.map((f) => {
+                        const checked = selectedPaths.includes(f.relativePath);
+                        return (
+                          <label
+                            key={f.relativePath}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                              checked ? 'bg-blue-50/50 dark:bg-blue-950/30' : ''
+                            }`}
                           >
-                            {f.relativePath}
-                          </span>
-                          <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
-                            {f.sizeBytes < 1024
-                              ? `${f.sizeBytes}B`
-                              : `${(f.sizeBytes / 1024).toFixed(1)}KB`}
-                          </span>
-                        </label>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePath(f.relativePath)}
+                              className="rounded border-slate-300 dark:border-slate-700 shrink-0"
+                            />
+                            <span
+                              title={f.relativePath}
+                              className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate flex-1 min-w-0"
+                            >
+                              {getRelativeToFolder(f.relativePath, stagePath)}
+                            </span>
+                            <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                              {f.sizeBytes < 1024
+                                ? `${f.sizeBytes}B`
+                                : `${(f.sizeBytes / 1024).toFixed(1)}KB`}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+              {/* Files & artifacts above the current layer, grouped by folder-path (folded closed by default) */}
+              {ancestorFolders.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Above Current Layer ({ancestorFolders.reduce((sum, g) => sum + g.items.length, 0)})
+                  </div>
+                  <div className="space-y-1">
+                    {ancestorFolders.map((folder) => {
+                      const isExpanded =
+                        query.trim().length > 0 || Boolean(openAncestorFolders[folder.folderPath]);
+                      const selectedInFolder = folder.items.filter((f) =>
+                        selectedPaths.includes(f.relativePath)
+                      ).length;
+
+                      return (
+                        <div
+                          key={folder.folderPath || '__root__'}
+                          data-testid={`ancestor-folder-${folder.folderPath || 'root'}`}
+                          className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleAncestorFolder(folder.folderPath)}
+                            className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown
+                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronRight
+                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <Folder
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span
+                              title={folder.label}
+                              className="font-mono text-[11px] font-medium text-slate-800 dark:text-slate-200 truncate flex-1 min-w-0"
+                            >
+                              {folder.label}
+                            </span>
+                            {selectedInFolder > 0 && (
+                              <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
+                                {selectedInFolder} selected
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                              {folder.items.length}
+                            </span>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="border-t border-slate-200/70 dark:border-slate-800/80 divide-y divide-slate-200/70 dark:divide-slate-800/80">
+                              {folder.items.map((f) => {
+                                const checked = selectedPaths.includes(f.relativePath);
+                                const kind = formatEntryKind(f);
+                                return (
+                                  <label
+                                    key={f.relativePath}
+                                    className={`flex items-center gap-2 pl-7 pr-2.5 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                                      checked ? 'bg-blue-50/50 dark:bg-blue-950/30' : ''
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => togglePath(f.relativePath)}
+                                      className="rounded border-slate-300 dark:border-slate-700 shrink-0"
+                                    />
+                                    <span
+                                      title={f.relativePath}
+                                      className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate flex-1 min-w-0"
+                                    >
+                                      {getRelativeToFolder(f.relativePath, folder.folderPath)}
+                                    </span>
+                                    {kind && (
+                                      <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
+                                        {kind}
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                                      {f.sizeBytes < 1024
+                                        ? `${f.sizeBytes}B`
+                                        : `${(f.sizeBytes / 1024).toFixed(1)}KB`}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
                 </div>
-              ))}
+              )}
+
+              {/* Remaining groups (Other Project Files, Other Saved AI Run Outputs) */}
+              {filteredGroups
+                .filter((g) => g.key !== 'current')
+                .map((group) => (
+                  <div key={group.key} className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      {group.label} ({group.items.length})
+                    </div>
+                    <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                      {group.items.map((f) => {
+                        const checked = selectedPaths.includes(f.relativePath);
+                        const kind = formatEntryKind(f);
+                        return (
+                          <label
+                            key={f.relativePath}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                              checked ? 'bg-blue-50/50 dark:bg-blue-950/30' : ''
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => togglePath(f.relativePath)}
+                              className="rounded border-slate-300 dark:border-slate-700 shrink-0"
+                            />
+                            <span
+                              title={f.relativePath}
+                              className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate flex-1 min-w-0"
+                            >
+                              {f.relativePath}
+                            </span>
+                            {kind && (
+                              <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
+                                {kind}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                              {f.sizeBytes < 1024
+                                ? `${f.sizeBytes}B`
+                                : `${(f.sizeBytes / 1024).toFixed(1)}KB`}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
             </div>
           )}
         </div>

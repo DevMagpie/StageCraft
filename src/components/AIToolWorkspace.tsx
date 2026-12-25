@@ -84,6 +84,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null);
   const [promotingArtifact, setPromotingArtifact] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   const refreshContextFiles = async () => {
     try {
@@ -96,6 +97,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   };
 
   const loadInitialData = async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [filesRes, runsRes, instRes] = await Promise.all([
         api.listContextFiles(projectName),
@@ -104,6 +106,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           .getInstructions(projectName, stagePath, toolId, prefix, { interactiveMode })
           .catch(() => null),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setProjectContextFiles(filesRes.files);
       const currentStageFiles = filesRes.files.filter(
         (f) => f.sourceType === 'stage-file' && f.stagePath === stagePath
@@ -115,7 +118,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         setTaskInstruction(instRes.instructions.taskInstruction);
       }
       setRuns(runsRes.runs);
-      if (runsRes.runs.length > 0 && !activeRun) {
+      if (runsRes.runs.length > 0) {
         const latest = runsRes.runs[0];
         setActiveRun(latest);
         setManualDraft(latest.output);
@@ -127,12 +130,15 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         }
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   useEffect(() => {
     setActiveRun(null);
+    setSelectedContextFiles([]);
+    setProjectContextFiles([]);
     setPrompt('');
     setFollowUpInput('');
     setManualDraft('');

@@ -95,7 +95,7 @@ function getErrorStatus(err: unknown): number {
   if (err instanceof GenerationTimeoutError) return 504;
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('Request rejected:') || msg.includes('unresponsive')) return 503;
-  if (msg.includes('Invalid') || msg.includes('escapes') || msg.includes('cannot be empty')) {
+  if (msg.includes('Invalid') || msg.includes('escapes') || msg.includes('cannot be empty') || msg.includes('Failed to load attached context file')) {
     return 400;
   }
   if (msg.includes('already exists')) return 409;
@@ -106,7 +106,8 @@ function getErrorStatus(err: unknown): number {
 async function loadContextFiles(
   projectName: string,
   stagePath: string,
-  refs: unknown
+  refs: unknown,
+  options?: { strict?: boolean }
 ): Promise<Array<{ name: string; content: string }>> {
   if (!Array.isArray(refs) || refs.length === 0) return [];
   const seen = new Set<string>();
@@ -119,8 +120,14 @@ async function loadContextFiles(
     try {
       const f = await readProjectContextFile(PROJECTS_DIR, projectName, stagePath, key);
       loaded.push(f);
-    } catch {
-      // Skip missing or disallowed file references
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[context] Could not load context file "${key}" for project "${projectName}" at stage "${stagePath}": ${reason}`
+      );
+      if (options?.strict) {
+        throw new Error(`Failed to load attached context file "${key}": ${reason}`);
+      }
     }
   }
   return loaded;
@@ -648,7 +655,9 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
+      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles, {
+        strict: true,
+      });
 
       const effectiveModel =
         String(settings.values.model || '') || backend.defaultModel;
@@ -813,7 +822,9 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
+      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles, {
+        strict: true,
+      });
 
       const effectiveModel =
         String(settings.values.model || '') || backend.defaultModel;
@@ -1207,7 +1218,8 @@ async function createApp() {
       const extraFiles = await loadContextFiles(
         req.params.name,
         stagePath,
-        req.body?.contextFiles
+        req.body?.contextFiles,
+        { strict: true }
       );
       contextFiles.push(...extraFiles);
 
@@ -1353,7 +1365,8 @@ async function createApp() {
       const extraFiles = await loadContextFiles(
         req.params.name,
         stagePath,
-        req.body?.contextFiles
+        req.body?.contextFiles,
+        { strict: true }
       );
       contextFiles.push(...extraFiles);
 
