@@ -35,9 +35,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <PanelLeft className="w-4 h-4" />
         </button>
-        <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+        <button
+          type="button"
+          onClick={onOpenProjectsTool}
+          title="Go to Projects Manager"
+          aria-label="Stagecraft home — go to Projects Manager"
+          className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded px-1 -ml-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
           Stagecraft
-        </span>
+        </button>
       </div>
 
       {/* Zone 2: Clean single-line project navigation links */}
