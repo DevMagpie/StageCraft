@@ -6,12 +6,23 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   BackendRegistry,
+  buildOllamaMessages,
   GenerationTimeoutError,
   IdleTimeoutController,
+  LoremIpsumBackend,
   OllamaBackend,
 } from './backends';
 import { calculateContextBreakdown } from './contextBudget';
+import {
+  buildBeatAutoContextFiles,
+  loadProjectContextFiles,
+} from './contextFiles';
 import { resolveEffectiveSettings } from './overrides';
+import {
+  extractUserContextPaths,
+  normalizeContextPaths,
+  resolveAvailableContextPaths,
+} from '../src/shared/contextPaths';
 import {
   assertPathInside,
   normalizeStageId,
@@ -1607,7 +1618,10 @@ test('LoremIpsumBackend and OllamaBackend support running without any initial us
       ['system', 'user', 'assistant', 'user']
     );
     assert.ok(capturedMessages[1].content.includes('Harbor mystery brief.'));
-    assert.equal(capturedMessages[3].content, 'What next?');
+    assert.equal(
+      capturedMessages[3].content,
+      'What next?\n\n[Attached context files included above: outline.md]'
+    );
 
     // Multi-turn history starting with user prepends context to first user turn (strict alternation)
     await ollama.generateStream(
@@ -1632,7 +1646,10 @@ test('LoremIpsumBackend and OllamaBackend support running without any initial us
     );
     assert.ok(capturedMessages[1].content.includes('Harbor mystery brief.'));
     assert.ok(capturedMessages[1].content.includes('First prompt.'));
-    assert.equal(capturedMessages[3].content, 'Follow-up note.');
+    assert.equal(
+      capturedMessages[3].content,
+      'Follow-up note.\n\n[Attached context files included above: outline.md]'
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1722,7 +1739,10 @@ test('stage notes.md and manually added root outline.md are both loaded and incl
     assert.deepEqual(capturedMessages.map((m) => m.role), ['system', 'user', 'assistant', 'user']);
     assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: St_0/0/notes.md ---'));
     assert.ok(capturedMessages[1].content.includes('--- BEGIN FILE: outline.md ---'));
-    assert.equal(capturedMessages[3].content, 'Compare both files.');
+    assert.equal(
+      capturedMessages[3].content,
+      'Compare both files.\n\n[Attached context files included above: St_0/0/notes.md, outline.md]'
+    );
   } finally {
     globalThis.fetch = originalFetch;
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -1872,3 +1892,160 @@ test('excludedFromHistory drops messages from context budget and AI backend payl
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('unified contextFiles pipeline handles no-starter Outline.md flow, prevents root shadowing, and reports missing files', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-ctxpipe-'));
+  try {
+    // 1. New Project without starter files
+    await createProject(tmpDir, 'NoStarterBook', false);
+    const projectDir = path.join(tmpDir, 'NoStarterBook');
+
+    // 2. Edit outline.md AND create distinct case-sensitive Outline.md in project root
+    await fs.writeFile(path.join(projectDir, 'outline.md'), '# Lowercase Outline\nRoot lower lantern.', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'Outline.md'), '# Uppercase Outline\nRoot upper compass.', 'utf8');
+
+    // 3. Create child St_0 (creates St_0/0/notes.md)
+    const created = await createChildStage(tmpDir, 'NoStarterBook', '', 'St_0');
+    assert.equal(created.stagePath, 'St_0/0');
+
+    // Create a stage-local outline.md to verify root file is NEVER shadowed by stage file
+    const st0Dir = path.join(projectDir, 'St_0', '0');
+    await fs.writeFile(path.join(st0Dir, 'outline.md'), '# Stage Outline\nLocal shadow decoy.', 'utf8');
+    await fs.writeFile(path.join(st0Dir, 'beat_0_spec.md'), 'User decoy beat spec.', 'utf8');
+
+    const available = await listProjectContextFiles(tmpDir, 'NoStarterBook');
+    const availablePaths = available.map((f) => f.relativePath);
+    assert.ok(availablePaths.includes('outline.md'));
+    assert.ok(availablePaths.includes('Outline.md'));
+    assert.ok(availablePaths.includes('St_0/0/outline.md'));
+    assert.ok(availablePaths.includes('St_0/0/notes.md'));
+
+    // 4. Unified loader resolves root outline.md, root Outline.md, stage outline.md, and legacy flat notes.md
+    const resolved = await loadProjectContextFiles({
+      projectsDir: tmpDir,
+      projectName: 'NoStarterBook',
+      stagePath: 'St_0/0',
+      refs: [' outline.md ', 'Outline.md', 'outline.md', 'St_0/0/outline.md', 'notes.md'],
+      strict: true,
+      preferProjectRoot: true,
+    });
+    assert.deepEqual(
+      resolved.loaded.map((f) => f.name),
+      ['outline.md', 'Outline.md', 'St_0/0/outline.md', 'notes.md']
+    );
+    assert.ok(resolved.loaded[0].content.includes('Root lower lantern.'));
+    assert.ok(resolved.loaded[1].content.includes('Root upper compass.'));
+    assert.ok(resolved.loaded[2].content.includes('Local shadow decoy.'));
+    assert.equal(resolved.missing.length, 0);
+
+    // 5. buildOllamaMessages includes all files on Turn 1 (empty prompt) AND manifest pointer on Turn 2
+    const turn1 = buildOllamaMessages({
+      model: 'llama3.1:8b',
+      systemPrompt: 'Premise interview.',
+      contextFiles: resolved.loaded.slice(0, 2),
+      prompt: '',
+      history: [],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    assert.equal(turn1.length, 2);
+    assert.ok(turn1[1].content.includes('--- BEGIN FILE: outline.md ---'));
+    assert.ok(turn1[1].content.includes('Root lower lantern.'));
+    assert.ok(turn1[1].content.includes('--- BEGIN FILE: Outline.md ---'));
+    assert.ok(turn1[1].content.includes('Root upper compass.'));
+
+    const turn2 = buildOllamaMessages({
+      model: 'llama3.1:8b',
+      systemPrompt: 'Premise interview.',
+      contextFiles: resolved.loaded.slice(0, 2),
+      prompt: 'Now compare them.',
+      history: [{ role: 'assistant', content: 'Please share the outline.', timestamp: '2026-01-01T00:00:00Z' }],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    assert.ok(turn2[1].content.includes('--- BEGIN FILE: Outline.md ---'));
+    assert.ok(turn2[3].content.includes('[Attached context files included above: outline.md, Outline.md]'));
+
+    // 6. Missing files: non-strict reports missing[], strict throws clear 400-mapped error
+    const nonStrict = await loadProjectContextFiles({
+      projectsDir: tmpDir,
+      projectName: 'NoStarterBook',
+      stagePath: 'St_0/0',
+      refs: ['Outline.md', 'does_not_exist.md'],
+      strict: false,
+      preferProjectRoot: true,
+    });
+    assert.deepEqual(nonStrict.loaded.map((f) => f.name), ['Outline.md']);
+    assert.deepEqual(nonStrict.missing, ['does_not_exist.md']);
+
+    await assert.rejects(
+      () =>
+        loadProjectContextFiles({
+          projectsDir: tmpDir,
+          projectName: 'NoStarterBook',
+          stagePath: 'St_0/0',
+          refs: ['Outline.md', 'does_not_exist.md'],
+          strict: true,
+          preferProjectRoot: true,
+        }),
+      /Failed to load attached context file "does_not_exist\.md"/
+    );
+
+    // 7. Beat auto-context + collision guard
+    const auto = buildBeatAutoContextFiles(
+      { beat: { index: 0, title: 'Opening', intent: 'Introduce bell', cues: ['fog'] } },
+      null
+    );
+    const beatExtra = await loadProjectContextFiles({
+      projectsDir: tmpDir,
+      projectName: 'NoStarterBook',
+      stagePath: 'St_0/0',
+      refs: ['beat_0_spec.md', 'Outline.md'],
+      strict: true,
+      preferProjectRoot: true,
+      excludeNames: auto.map((f) => f.name),
+    });
+    assert.deepEqual(beatExtra.loaded.map((f) => f.name), ['Outline.md']);
+
+    // 8. LoremIpsumBackend receives and reports all attached context files
+    const lorem = new LoremIpsumBackend('lorem_test', {
+      enabled: true,
+      default_model: 'lorem-editorial-v1',
+    });
+    const loremRes = await lorem.generate({
+      model: 'lorem-editorial-v1',
+      systemPrompt: 'Sys',
+      contextFiles: resolved.loaded.slice(0, 2),
+      prompt: '',
+      history: [],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    assert.ok(loremRes.output.includes('outline.md'));
+    assert.ok(loremRes.output.includes('Outline.md'));
+
+    // 9. Pure shared contextPaths helpers
+    assert.deepEqual(
+      normalizeContextPaths([' outline.md ', '', 'Outline.md', 'outline.md', null]),
+      ['outline.md', 'Outline.md']
+    );
+    assert.deepEqual(
+      resolveAvailableContextPaths(['Outline.md', 'notes.md', 'missing.md'], availablePaths, 'St_0/0'),
+      ['Outline.md', 'St_0/0/notes.md']
+    );
+    assert.deepEqual(
+      extractUserContextPaths(
+        ['beat_0_spec.md', 'prev_beat_0.md', 'Outline.md', 'notes.md'],
+        availablePaths,
+        'St_0/0'
+      ),
+      ['Outline.md', 'St_0/0/notes.md']
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+

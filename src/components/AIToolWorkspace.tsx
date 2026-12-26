@@ -17,6 +17,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  normalizeContextPaths,
+  resolveAvailableContextPaths,
+} from '../shared/contextPaths';
 import type {
   ChatMessage,
   ContextBreakdown,
@@ -59,6 +63,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
 }) => {
   const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
+  const [missingContextFiles, setMissingContextFiles] = useState<string[]>([]);
   const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
   const [baseInstruction, setBaseInstruction] = useState('');
   const [taskInstruction, setTaskInstruction] = useState('');
@@ -87,9 +92,12 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const loadSeqRef = useRef(0);
 
   const refreshContextFiles = async () => {
+    const seq = loadSeqRef.current;
     try {
       const res = await api.listContextFiles(projectName);
-      setProjectContextFiles(res.files);
+      if (seq === loadSeqRef.current) {
+        setProjectContextFiles(res.files);
+      }
       return res.files;
     } catch {
       return projectContextFiles;
@@ -111,7 +119,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       const currentStageFiles = filesRes.files.filter(
         (f) => f.sourceType === 'stage-file' && f.stagePath === stagePath
       );
-      const availableSet = new Set(filesRes.files.map((f) => f.relativePath));
+      const availablePaths = filesRes.files.map((f) => f.relativePath);
       if (instRes?.instructions) {
         setInstructionDefaults(instRes.instructions);
         setBaseInstruction(instRes.instructions.baseInstruction);
@@ -120,8 +128,10 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
       setRuns(runsRes.runs);
       if (runsRes.runs.length > 0) {
         const latest = runsRes.runs[0];
-        const restoredContext = Array.from(
-          new Set((latest.contextFiles ?? []).filter((p) => availableSet.has(p)))
+        const restoredContext = resolveAvailableContextPaths(
+          latest.contextFiles ?? [],
+          availablePaths,
+          stagePath
         );
         setSelectedContextFiles(
           restoredContext.length > 0
@@ -147,7 +157,10 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
 
   useEffect(() => {
     setActiveRun(null);
+    setRuns([]);
+    setInstructionDefaults(null);
     setSelectedContextFiles([]);
+    setMissingContextFiles([]);
     setProjectContextFiles([]);
     setPrompt('');
     setFollowUpInput('');
@@ -179,10 +192,16 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         }
       )
       .then((res) => {
-        if (!cancelled) onContextBreakdownChange(res.breakdown);
+        if (!cancelled) {
+          onContextBreakdownChange(res.breakdown);
+          setMissingContextFiles(res.missingFiles ?? []);
+        }
       })
       .catch(() => {
-        if (!cancelled) onContextBreakdownChange(null);
+        if (!cancelled) {
+          onContextBreakdownChange(null);
+          setMissingContextFiles([]);
+        }
       });
 
     return () => {
@@ -256,7 +275,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           toolId,
           prefix,
           prompt: opts.promptText,
-          contextFiles: selectedContextFiles,
+          contextFiles: normalizeContextPaths(selectedContextFiles),
           history: opts.history,
           forceContinue: opts.forceContinue,
           runIndex: opts.existingRunIndex,
@@ -321,9 +340,21 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         setManualDraft(finalRun.output);
         setIsEditingManual(false);
         setFollowUpInput('');
-        const refreshed = await api.listRuns(projectName, stagePath, toolId, prefix);
+        const [refreshed, latestFiles] = await Promise.all([
+          api.listRuns(projectName, stagePath, toolId, prefix),
+          refreshContextFiles(),
+        ]);
         setRuns(refreshed.runs);
-        await refreshContextFiles();
+        if (finalRun.contextFiles && finalRun.contextFiles.length > 0) {
+          const synced = resolveAvailableContextPaths(
+            finalRun.contextFiles,
+            latestFiles.map((f) => f.relativePath),
+            stagePath
+          );
+          if (synced.length > 0) {
+            setSelectedContextFiles(synced);
+          }
+        }
         await onRunMutated(completedCommit);
       }
     } catch (err) {
@@ -529,9 +560,11 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     setActiveRun(run);
     setManualDraft(run.output);
     setPrompt(run.prompt);
-    const availableSet = new Set(projectContextFiles.map((f) => f.relativePath));
-    const restoredContext = Array.from(
-      new Set((run.contextFiles ?? []).filter((p) => availableSet.has(p)))
+    const availablePaths = projectContextFiles.map((f) => f.relativePath);
+    const restoredContext = resolveAvailableContextPaths(
+      run.contextFiles ?? [],
+      availablePaths,
+      stagePath
     );
     if (restoredContext.length > 0) {
       setSelectedContextFiles(restoredContext);
@@ -595,7 +628,20 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             id="saved-runs-select"
             value={activeRun ? String(activeRun.runIndex) : ''}
             onChange={(e) => {
-              const idx = Number(e.target.value);
+              const raw = e.target.value;
+              if (raw === '') {
+                setActiveRun(null);
+                setPrompt('');
+                setFollowUpInput('');
+                setIsEditingManual(false);
+                setError(null);
+                if (instructionDefaults) {
+                  setBaseInstruction(instructionDefaults.baseInstruction);
+                  setTaskInstruction(instructionDefaults.taskInstruction);
+                }
+                return;
+              }
+              const idx = Number(raw);
               const found = runs.find((r) => r.runIndex === idx);
               if (found) selectSavedRun(found);
             }}
@@ -723,6 +769,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           stagePath={stagePath}
           availableFiles={projectContextFiles}
           selectedPaths={selectedContextFiles}
+          missingPaths={missingContextFiles}
           onChange={setSelectedContextFiles}
           onFilesUploaded={async () => {
             await refreshContextFiles();

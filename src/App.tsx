@@ -504,6 +504,7 @@ export default function App() {
             {(activeTab?.kind === 'single-shot-ai' ||
               activeTab?.kind === 'interactive-notes-ai') && (
               <AIToolWorkspace
+                key={activeTab.id}
                 projectName={activeProjectName}
                 stagePath={activeTab.stagePath}
                 toolId={activeTab.toolId || 'single_shot_ai'}
@@ -522,6 +523,7 @@ export default function App() {
 
             {activeTab?.kind === 'beat-prose' && (
               <BeatProseWorkspace
+                key={activeTab.id}
                 projectName={activeProjectName}
                 stagePath={activeTab.stagePath}
                 onContextBreakdownChange={setContextBreakdown}

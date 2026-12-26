@@ -255,9 +255,9 @@ export const api = {
     contextFiles: string[],
     prompt: string,
     history: ChatMessage[],
-    instructions?: { systemInstruction?: string; taskInstruction?: string }
+    options?: { systemInstruction?: string; taskInstruction?: string; beatIndex?: number }
   ) =>
-    requestJson<{ breakdown: ContextBreakdown }>(
+    requestJson<{ breakdown: ContextBreakdown; missingFiles?: string[] }>(
       `/api/projects/${encodeURIComponent(projectName)}/context-estimate`,
       {
         method: 'POST',
@@ -266,8 +266,9 @@ export const api = {
           contextFiles,
           prompt,
           history,
-          systemInstruction: instructions?.systemInstruction,
-          taskInstruction: instructions?.taskInstruction,
+          systemInstruction: options?.systemInstruction,
+          taskInstruction: options?.taskInstruction,
+          beatIndex: options?.beatIndex,
         }),
       }
     ),

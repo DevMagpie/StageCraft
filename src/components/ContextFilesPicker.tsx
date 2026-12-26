@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { normalizeContextPaths } from '../shared/contextPaths';
 import type { ProjectContextFileEntry } from '../shared/types';
 
 interface ContextFilesPickerProps {
@@ -18,6 +19,7 @@ interface ContextFilesPickerProps {
   stagePath: string;
   availableFiles: ProjectContextFileEntry[];
   selectedPaths: string[];
+  missingPaths?: string[];
   onChange: (nextPaths: string[]) => void;
   onFilesUploaded?: () => Promise<void>;
   autoNote?: string;
@@ -78,6 +80,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
   stagePath,
   availableFiles,
   selectedPaths,
+  missingPaths = [],
   onChange,
   onFilesUploaded,
   autoNote,
@@ -90,6 +93,12 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const missingSet = useMemo(() => new Set(missingPaths), [missingPaths]);
+  const activeMissing = useMemo(
+    () => selectedPaths.filter((p) => missingSet.has(p)),
+    [selectedPaths, missingSet]
+  );
 
   useEffect(() => {
     setOpenAncestorFolders({});
@@ -111,12 +120,16 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
     onChange(
       selectedPaths.includes(relPath)
         ? selectedPaths.filter((p) => p !== relPath)
-        : [...selectedPaths, relPath]
+        : normalizeContextPaths([...selectedPaths, relPath])
     );
   };
 
   const removePath = (relPath: string) => {
     onChange(selectedPaths.filter((p) => p !== relPath));
+  };
+
+  const removeMissingPaths = () => {
+    onChange(selectedPaths.filter((p) => !missingSet.has(p)));
   };
 
   const { ancestorFolders, filteredGroups, totalMatches } = useMemo(() => {
@@ -198,7 +211,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
       await api.writeStageFile(projectName, stagePath, safeName, content);
       const relPath = stagePath ? `${stagePath}/${safeName}` : safeName;
       if (!selectedPaths.includes(relPath)) {
-        onChange([...selectedPaths, relPath]);
+        onChange(normalizeContextPaths([...selectedPaths, relPath]));
       }
       if (onFilesUploaded) {
         await onFilesUploaded();
@@ -273,6 +286,27 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
         </div>
       )}
 
+      {activeMissing.length > 0 && (
+        <div
+          role="alert"
+          data-testid={`${testId}-missing-warning`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/60 px-2.5 py-1.5 text-[11px] text-red-700 dark:text-red-300"
+        >
+          <span className="min-w-0 break-words">
+            {activeMissing.length === 1
+              ? `Attached file could not be loaded: ${activeMissing[0]}`
+              : `${activeMissing.length} attached files could not be loaded: ${activeMissing.join(', ')}`}
+          </span>
+          <button
+            type="button"
+            onClick={removeMissingPaths}
+            className="shrink-0 rounded border border-red-300 dark:border-red-800 px-2 py-0.5 text-[11px] font-medium hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer"
+          >
+            Remove missing
+          </button>
+        </div>
+      )}
+
       {/* Single unified list of attached context files (all sent identically to the model) */}
       {selectedPaths.length > 0 && (
         <div
@@ -280,6 +314,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
           className="flex flex-wrap gap-1.5"
         >
           {selectedPaths.map((relPath) => {
+            const isMissing = missingSet.has(relPath);
             const label = relPath.split('/').pop() || relPath;
             const isLocal =
               (stagePath === '' && !relPath.includes('/')) ||
@@ -295,15 +330,24 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
             return (
               <span
                 key={relPath}
-                title={relPath}
-                className="inline-flex items-center gap-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 px-2 py-0.5 text-[11px] font-mono text-blue-800 dark:text-blue-200"
+                title={isMissing ? `${relPath} (missing or unreadable)` : relPath}
+                data-missing={isMissing ? 'true' : undefined}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono ${
+                  isMissing
+                    ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-800 dark:text-red-200'
+                    : 'border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
+                }`}
               >
                 <span className="truncate max-w-[260px]">{shortLabel}</span>
                 <button
                   type="button"
                   aria-label={`Remove ${relPath} from context`}
                   onClick={() => removePath(relPath)}
-                  className="text-blue-600 dark:text-blue-300 hover:text-blue-900 dark:hover:text-white cursor-pointer"
+                  className={
+                    isMissing
+                      ? 'text-red-600 dark:text-red-300 hover:text-red-900 dark:hover:text-white cursor-pointer'
+                      : 'text-blue-600 dark:text-blue-300 hover:text-blue-900 dark:hover:text-white cursor-pointer'
+                  }
                 >
                   <X className="w-3 h-3" aria-hidden="true" />
                 </button>
@@ -398,6 +442,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
                           >
                             <input
                               type="checkbox"
+                              aria-label={`Attach ${f.relativePath}`}
                               checked={checked}
                               onChange={() => togglePath(f.relativePath)}
                               className="rounded border-slate-300 dark:border-slate-700 shrink-0"
@@ -491,6 +536,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
                                   >
                                     <input
                                       type="checkbox"
+                                      aria-label={`Attach ${f.relativePath}`}
                                       checked={checked}
                                       onChange={() => togglePath(f.relativePath)}
                                       className="rounded border-slate-300 dark:border-slate-700 shrink-0"
@@ -544,6 +590,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
                           >
                             <input
                               type="checkbox"
+                              aria-label={`Attach ${f.relativePath}`}
                               checked={checked}
                               onChange={() => togglePath(f.relativePath)}
                               className="rounded border-slate-300 dark:border-slate-700 shrink-0"

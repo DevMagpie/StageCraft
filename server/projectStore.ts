@@ -612,7 +612,8 @@ export async function readProjectContextFile(
   projectsDir: string,
   projectName: string,
   stagePath: string,
-  rawRef: string
+  rawRef: string,
+  options?: { preferProjectRoot?: boolean }
 ): Promise<{ name: string; content: string }> {
   const ref = rawRef.trim();
   if (!ref || ref.includes('\\') || ref.includes('\0') || ref.startsWith('/')) {
@@ -637,20 +638,22 @@ export async function readProjectContextFile(
     return { name: label, content };
   };
 
-  // Flat filename (no slash): check current stage folder first, then fall back to project root
-  // (listProjectContextFiles returns project-root files like "outline.md" with no slash prefix).
+  // Flat filename (no slash): picker returns project-root files (e.g. "outline.md") without a prefix.
+  // Callers can pass preferProjectRoot: true so root files are never shadowed by stage-local files.
+  // Legacy callers default to stageDir first, then fall back to project root on ENOENT.
   if (!ref.includes('/')) {
     if (isExcludedContextSegment(ref)) {
       throw new Error(`File "${ref}" cannot be attached as AI context.`);
     }
     const stageDir = resolveStageDirectory(projectDir, stagePath);
-    const stageCandidate = path.join(stageDir, ref);
+    const primaryDir = options?.preferProjectRoot ? projectDir : stageDir;
+    const fallbackDir = options?.preferProjectRoot ? stageDir : projectDir;
     try {
-      return await readRegularFile(stageDir, stageCandidate, ref);
+      return await readRegularFile(primaryDir, path.join(primaryDir, ref), ref);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT' && stageDir !== projectDir) {
-        return await readRegularFile(projectDir, path.join(projectDir, ref), ref);
+      if (code === 'ENOENT' && primaryDir !== fallbackDir) {
+        return await readRegularFile(fallbackDir, path.join(fallbackDir, ref), ref);
       }
       throw err;
     }

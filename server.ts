@@ -28,6 +28,11 @@ import {
 import { promoteRunArtifacts } from './server/artifacts.ts';
 import { calculateContextBreakdown } from './server/contextBudget.ts';
 import {
+  buildBeatAutoContextFiles,
+  loadProjectContextFiles,
+  logContextDispatch,
+} from './server/contextFiles.ts';
+import {
   buildInstructionDefaults,
   composeSystemInstructions,
   resolveDefaultTaskInstruction,
@@ -47,7 +52,6 @@ import {
   listProjects,
   listStageFiles,
   listToolRuns,
-  readProjectContextFile,
   readStageFile,
   saveStageOverride,
   saveToolRun,
@@ -101,50 +105,6 @@ function getErrorStatus(err: unknown): number {
   if (msg.includes('already exists')) return 409;
   if (msg.includes('ENOENT')) return 404;
   return 500;
-}
-
-async function loadContextFiles(
-  projectName: string,
-  stagePath: string,
-  refs: unknown,
-  options?: { strict?: boolean }
-): Promise<Array<{ name: string; content: string }>> {
-  if (!Array.isArray(refs) || refs.length === 0) return [];
-  const seen = new Set<string>();
-  const loaded: Array<{ name: string; content: string }> = [];
-  for (const raw of refs) {
-    if (typeof raw !== 'string') continue;
-    const key = raw.trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    try {
-      const f = await readProjectContextFile(PROJECTS_DIR, projectName, stagePath, key);
-      loaded.push(f);
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[context] Could not load context file "${key}" for project "${projectName}" at stage "${stagePath}": ${reason}`
-      );
-      if (options?.strict) {
-        throw new Error(`Failed to load attached context file "${key}": ${reason}`);
-      }
-    }
-  }
-  return loaded;
-}
-
-function logContextDispatch(
-  label: string,
-  backendId: string,
-  model: string,
-  files: Array<{ name: string; content: string }>
-): void {
-  if (files.length === 0) {
-    console.log(`[context] ${label} -> ${backendId}/${model}: 0 context files`);
-    return;
-  }
-  const summary = files.map((f) => `${f.name} (${f.content.length} chars)`).join(', ');
-  console.log(`[context] ${label} -> ${backendId}/${model}: ${files.length} file(s) [${summary}]`);
 }
 
 function sendError(res: express.Response, err: unknown) {
@@ -584,7 +544,32 @@ async function createApp() {
         backendDefaultModels
       );
 
-      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles);
+      const beatIndex =
+        typeof req.body?.beatIndex === 'number' && Number.isInteger(req.body.beatIndex)
+          ? req.body.beatIndex
+          : undefined;
+      let autoContextFiles: Array<{ name: string; content: string }> = [];
+      if (beatIndex !== undefined && beatIndex >= 0) {
+        const ws = await getBeatWorkspaceState(PROJECTS_DIR, req.params.name, stagePath).catch(
+          () => null
+        );
+        const slot = ws?.beats.find((b) => b.beat.index === beatIndex);
+        if (slot) {
+          const prevSlot = ws?.beats.find((b) => b.beat.index === beatIndex - 1);
+          autoContextFiles = buildBeatAutoContextFiles(slot, prevSlot);
+        }
+      }
+
+      const contextResult = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        refs: contextFiles,
+        strict: false,
+        preferProjectRoot: true,
+        excludeNames: autoContextFiles.map((f) => f.name),
+      });
+      const selectedFiles = [...autoContextFiles, ...contextResult.loaded];
       const effectiveBaseInstruction =
         baseOverride !== undefined ? baseOverride : String(settings.values.system_prompt || '');
       const composedSystemPrompt = composeSystemInstructions(
@@ -595,12 +580,12 @@ async function createApp() {
       const breakdown = calculateContextBreakdown({
         maxContextTokens: Number(settings.values.num_ctx) || 4096,
         systemPrompt: composedSystemPrompt,
-        selectedFiles: loadedFiles,
+        selectedFiles,
         prompt,
         historyMessages: history.filter((m) => !m.excludedFromHistory),
       });
 
-      res.json({ breakdown });
+      res.json({ breakdown, missingFiles: contextResult.missing });
     } catch (err) {
       sendError(res, err);
     }
@@ -669,8 +654,13 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles, {
+      const { loaded: loadedFiles } = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        refs: contextFiles,
         strict: true,
+        preferProjectRoot: true,
       });
 
       const effectiveModel =
@@ -757,7 +747,7 @@ async function createApp() {
           hasWarning: result.hasWarning,
           warningReason: result.warningReason,
           upwardWarning,
-          contextFiles,
+          contextFiles: loadedFiles.map((f) => f.name),
           systemInstruction: effectiveBaseInstruction,
           taskInstruction: effectiveTaskInstruction,
           messages: updatedMessages,
@@ -837,8 +827,13 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      const loadedFiles = await loadContextFiles(req.params.name, stagePath, contextFiles, {
+      const { loaded: loadedFiles } = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        refs: contextFiles,
         strict: true,
+        preferProjectRoot: true,
       });
 
       const effectiveModel =
@@ -934,7 +929,7 @@ async function createApp() {
           hasWarning: result.hasWarning,
           warningReason: result.warningReason,
           upwardWarning,
-          contextFiles,
+          contextFiles: loadedFiles.map((f) => f.name),
           systemInstruction: effectiveBaseInstruction,
           taskInstruction: effectiveTaskInstruction,
           messages: updatedMessages,
@@ -1217,27 +1212,19 @@ async function createApp() {
       const backendId = String(settings.values.backend || backendsCfg.active_backend);
       const backend = backendRegistry.getBackend(backendId);
 
-      // Build rolling context from preceding accepted beat
+      // Build rolling context from beat spec + preceding accepted beat
       const prevSlot = ws.beats.find((b) => b.beat.index === beatIndex - 1);
-      const contextFiles: Array<{ name: string; content: string }> = [
-        {
-          name: `beat_${beatIndex}_spec.md`,
-          content: `Beat ${slot.beat.index}: ${slot.beat.title}\nIntent: ${slot.beat.intent}\nCues: ${(slot.beat.cues ?? []).join(', ')}`,
-        },
-      ];
-      if (prevSlot?.activeRun) {
-        contextFiles.push({
-          name: `prev_beat_${prevSlot.beat.index}.md`,
-          content: prevSlot.activeRun.output.slice(-600),
-        });
-      }
-      const extraFiles = await loadContextFiles(
-        req.params.name,
+      const autoContextFiles = buildBeatAutoContextFiles(slot, prevSlot);
+      const { loaded: extraFiles } = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
         stagePath,
-        req.body?.contextFiles,
-        { strict: true }
-      );
-      contextFiles.push(...extraFiles);
+        refs: req.body?.contextFiles,
+        strict: true,
+        preferProjectRoot: true,
+        excludeNames: autoContextFiles.map((f) => f.name),
+      });
+      const contextFiles = [...autoContextFiles, ...extraFiles];
 
       const effectivePrompt =
         customPrompt ||
@@ -1367,25 +1354,17 @@ async function createApp() {
       const backend = backendRegistry.getBackend(backendId);
 
       const prevSlot = ws.beats.find((b) => b.beat.index === beatIndex - 1);
-      const contextFiles: Array<{ name: string; content: string }> = [
-        {
-          name: `beat_${beatIndex}_spec.md`,
-          content: `Beat ${slot.beat.index}: ${slot.beat.title}\nIntent: ${slot.beat.intent}\nCues: ${(slot.beat.cues ?? []).join(', ')}`,
-        },
-      ];
-      if (prevSlot?.activeRun) {
-        contextFiles.push({
-          name: `prev_beat_${prevSlot.beat.index}.md`,
-          content: prevSlot.activeRun.output.slice(-600),
-        });
-      }
-      const extraFiles = await loadContextFiles(
-        req.params.name,
+      const autoContextFiles = buildBeatAutoContextFiles(slot, prevSlot);
+      const { loaded: extraFiles } = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
         stagePath,
-        req.body?.contextFiles,
-        { strict: true }
-      );
-      contextFiles.push(...extraFiles);
+        refs: req.body?.contextFiles,
+        strict: true,
+        preferProjectRoot: true,
+        excludeNames: autoContextFiles.map((f) => f.name),
+      });
+      const contextFiles = [...autoContextFiles, ...extraFiles];
 
       const effectivePrompt =
         customPrompt ||

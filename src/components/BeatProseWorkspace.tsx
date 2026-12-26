@@ -16,6 +16,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  extractUserContextPaths,
+  normalizeContextPaths,
+} from '../shared/contextPaths';
 import type {
   BeatSlotState,
   BeatWorkspaceState,
@@ -106,6 +110,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
+  const [missingContextFiles, setMissingContextFiles] = useState<string[]>([]);
   const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
   const [baseInstruction, setBaseInstruction] = useState('');
   const [taskInstruction, setTaskInstruction] = useState('');
@@ -161,6 +166,23 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       ]);
       setState(res.state);
       setProjectContextFiles(filesRes.files);
+      const availablePaths = filesRes.files.map((f) => f.relativePath);
+      const seedRun =
+        res.state.beats.find((s) => s.activeRun?.contextFiles?.length)?.activeRun ??
+        res.state.beats.find((s) => s.runs.some((r) => r.contextFiles?.length))?.runs.find(
+          (r) => r.contextFiles?.length
+        ) ??
+        null;
+      if (seedRun) {
+        const restored = extractUserContextPaths(
+          seedRun.contextFiles ?? [],
+          availablePaths,
+          stagePath
+        );
+        if (restored.length > 0) {
+          setSelectedContextFiles((prev) => (prev.length > 0 ? prev : restored));
+        }
+      }
       if (instRes?.instructions) {
         setInstructionDefaults(instRes.instructions);
         setBaseInstruction(instRes.instructions.baseInstruction);
@@ -194,6 +216,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
     setDownstreamModalBeat(null);
     setPartialBeatTimeout(null);
     setSelectedContextFiles([]);
+    setMissingContextFiles([]);
     loadBeats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectName, stagePath]);
@@ -214,12 +237,19 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       .estimateContext(projectName, stagePath, selectedContextFiles, promptText, [], {
         systemInstruction: baseInstruction,
         taskInstruction,
+        beatIndex: focusedSlot.beat.index,
       })
       .then((res) => {
-        if (!cancelled) onContextBreakdownChange(res.breakdown);
+        if (!cancelled) {
+          onContextBreakdownChange(res.breakdown);
+          setMissingContextFiles(res.missingFiles ?? []);
+        }
       })
       .catch(() => {
-        if (!cancelled) onContextBreakdownChange(null);
+        if (!cancelled) {
+          onContextBreakdownChange(null);
+          setMissingContextFiles([]);
+        }
       });
     return () => {
       cancelled = true;
@@ -299,7 +329,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       {
         stagePath,
         prompt: promptByBeat[beatIndex]?.trim() || undefined,
-        contextFiles: selectedContextFiles,
+        contextFiles: normalizeContextPaths(selectedContextFiles),
         systemInstruction: baseInstruction,
         taskInstruction,
       },
@@ -773,6 +803,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
           stagePath={stagePath}
           availableFiles={projectContextFiles}
           selectedPaths={selectedContextFiles}
+          missingPaths={missingContextFiles}
           onChange={setSelectedContextFiles}
           onFilesUploaded={refreshContextFiles}
           title="Extra Context Files"
@@ -1046,6 +1077,15 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
 
                   return (
                     <div className="space-y-2">
+                      {displayedRun.contextFiles && displayedRun.contextFiles.length > 0 && (
+                        <div
+                          data-testid={`beat-context-summary-${idx}`}
+                          className="text-[11px] text-slate-500 dark:text-slate-400 font-mono break-words"
+                          title={displayedRun.contextFiles.join(', ')}
+                        >
+                          Context sent ({displayedRun.contextFiles.length}): {displayedRun.contextFiles.join(', ')}
+                        </div>
+                      )}
                       {customDirective && (
                         <div
                           data-testid={`beat-prompt-human-${idx}`}
