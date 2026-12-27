@@ -420,7 +420,8 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       setState(res.state);
       setSelectedRunByBeat((prev) => ({ ...prev, [beatIndex]: res.run.runIndex }));
       setEditingBeatIndex(null);
-      await onMutated(res.commitSuggestion);
+      // Refresh workspace silently; only prompt for a git commit once the user accepts or rejects the beat.
+      await onMutated(null);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));
@@ -448,7 +449,8 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
       setNotice(
         `Rejected run #${run.runIndex} (preserved in Saved Runs) and drafted run #${res.run.runIndex} for Beat ${beatIndex}.`
       );
-      await onMutated(res.commitSuggestion);
+      // Refresh workspace silently; the newly drafted retry has not been reviewed yet.
+      await onMutated(null);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));

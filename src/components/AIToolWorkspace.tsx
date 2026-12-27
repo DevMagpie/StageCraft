@@ -46,7 +46,7 @@ interface AIToolWorkspaceProps {
   prefix: 'To_' | 'Sp_';
   interactiveMode: boolean; // false = Single-Shot (Tool 2), true = Interactive Notes (Tool 3)
   onContextBreakdownChange: (breakdown: ContextBreakdown | null) => void;
-  onRunMutated: (commitSuggestion: GitCommitSuggestion) => Promise<void>;
+  onRunMutated: (commitSuggestion: GitCommitSuggestion | null) => Promise<void>;
   onOpenParentStage?: (targetStagePath: string) => void;
 }
 
@@ -256,7 +256,6 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
     });
 
     let completedRun: SavedRunRecord | null = null;
-    let completedCommit: GitCommitSuggestion | null = null;
     let streamError: string | null = null;
     let streamTimeoutPartial: {
       message: string;
@@ -307,7 +306,6 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             });
           } else if (event.type === 'done') {
             completedRun = event.run;
-            completedCommit = event.commitSuggestion;
           } else if (event.type === 'error') {
             streamError = event.error;
             if (event.partialOutput && event.partialOutput.trim().length > 0) {
@@ -334,7 +332,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         return;
       }
 
-      if (completedRun && completedCommit) {
+      if (completedRun) {
         const finalRun: SavedRunRecord = completedRun;
         setActiveRun(finalRun);
         setManualDraft(finalRun.output);
@@ -355,7 +353,8 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
             setSelectedContextFiles(synced);
           }
         }
-        await onRunMutated(completedCommit);
+        // Refresh workspace silently; only prompt for a git commit once the user accepts or rejects the run.
+        await onRunMutated(null);
       }
     } catch (err) {
       if (controller.signal.aborted) return;

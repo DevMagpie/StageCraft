@@ -515,7 +515,7 @@ export default function App() {
                 onRunMutated={async (suggestion) => {
                   await refreshWorkspace(activeProjectName, false);
                   setCommitError(null);
-                  setCommitSuggestion(suggestion);
+                  if (suggestion) setCommitSuggestion(suggestion);
                 }}
                 onOpenParentStage={handleOpenParentStage}
               />
