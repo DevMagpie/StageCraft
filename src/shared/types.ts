@@ -320,6 +320,13 @@ export interface RunArtifactRecord {
   fallbackGenerated?: boolean;
 }
 
+export interface RecommendedContextSpec {
+  fileName: string;
+  sourceLayer: string; // e.g. 'Root', 'St_0', 'St_1', 'Current Stage'
+  reason: string;
+  optional?: boolean;
+}
+
 export interface InstructionDefaults {
   toolId: string;
   toolLabel: string;
@@ -328,6 +335,7 @@ export interface InstructionDefaults {
   taskInstruction: string;
   taskSourceLabel: string;
   expectedArtifacts?: ArtifactSpec[];
+  recommendedContext?: RecommendedContextSpec[];
 }
 
 export interface ContextBreakdown {

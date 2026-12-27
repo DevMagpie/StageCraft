@@ -274,7 +274,11 @@ export const api = {
     history: ChatMessage[],
     options?: { systemInstruction?: string; taskInstruction?: string; beatIndex?: number }
   ) =>
-    requestJson<{ breakdown: ContextBreakdown; missingFiles?: string[] }>(
+    requestJson<{
+      breakdown: ContextBreakdown;
+      missingFiles?: string[];
+      emptyFiles?: string[];
+    }>(
       `/api/projects/${encodeURIComponent(projectName)}/context-estimate`,
       {
         method: 'POST',

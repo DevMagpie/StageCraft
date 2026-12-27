@@ -11,6 +11,27 @@ export interface LoadProjectContextResult {
   requested: string[];
   loaded: LoadedContextFile[];
   missing: string[];
+  empty: string[];
+}
+
+export function isNonEmptyContextContent(content: string): boolean {
+  return content.trim().length > 0;
+}
+
+export function filterNonEmptyContextFiles(files: readonly LoadedContextFile[]): {
+  nonEmpty: LoadedContextFile[];
+  skippedEmpty: string[];
+} {
+  const nonEmpty: LoadedContextFile[] = [];
+  const skippedEmpty: string[] = [];
+  for (const file of files) {
+    if (isNonEmptyContextContent(file.content)) {
+      nonEmpty.push(file);
+    } else {
+      skippedEmpty.push(file.name);
+    }
+  }
+  return { nonEmpty, skippedEmpty };
 }
 
 export function buildBeatAutoContextFiles(
@@ -23,10 +44,11 @@ export function buildBeatAutoContextFiles(
       content: `Beat ${slot.beat.index}: ${slot.beat.title}\nIntent: ${slot.beat.intent}\nCues: ${(slot.beat.cues ?? []).join(', ')}`,
     },
   ];
-  if (prevSlot?.activeRun) {
+  const prevTail = prevSlot?.activeRun?.output?.slice(-600) ?? '';
+  if (prevSlot?.activeRun && isNonEmptyContextContent(prevTail)) {
     autoFiles.push({
       name: `prev_beat_${prevSlot.beat.index}.md`,
-      content: prevSlot.activeRun.output.slice(-600),
+      content: prevTail,
     });
   }
   return autoFiles;
@@ -38,6 +60,7 @@ export function buildBeatAutoContextFiles(
  *
  * Flat filenames (e.g. "outline.md", "Outline.md") resolve project-root FIRST by default
  * so stage-local files with the same basename never shadow root files selected in the picker.
+ * Empty and whitespace-only files are automatically excluded to prevent wasting context space.
  */
 export async function loadProjectContextFiles(params: {
   projectsDir: string;
@@ -50,13 +73,14 @@ export async function loadProjectContextFiles(params: {
 }): Promise<LoadProjectContextResult> {
   const requested = normalizeContextPaths(params.refs);
   if (requested.length === 0) {
-    return { requested: [], loaded: [], missing: [] };
+    return { requested: [], loaded: [], missing: [], empty: [] };
   }
 
   const excluded = new Set(params.excludeNames ?? []);
   const preferProjectRoot = params.preferProjectRoot ?? true;
   const loaded: LoadedContextFile[] = [];
   const missing: string[] = [];
+  const empty: string[] = [];
   const loadedNames = new Set<string>();
 
   for (const key of requested) {
@@ -70,6 +94,13 @@ export async function loadProjectContextFiles(params: {
         { preferProjectRoot }
       );
       if (excluded.has(file.name) || loadedNames.has(file.name)) continue;
+      if (!isNonEmptyContextContent(file.content)) {
+        console.log(
+          `[context] Skipping empty context file "${key}" for project "${params.projectName}" at stage "${params.stagePath}"`
+        );
+        empty.push(key);
+        continue;
+      }
       loadedNames.add(file.name);
       loaded.push(file);
     } catch (err) {
@@ -84,7 +115,7 @@ export async function loadProjectContextFiles(params: {
     }
   }
 
-  return { requested, loaded, missing };
+  return { requested, loaded, missing, empty };
 }
 
 export function logContextDispatch(

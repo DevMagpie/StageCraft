@@ -333,9 +333,12 @@ export class LoremIpsumBackend implements LLMBackend {
         promptLower.includes('trigger warning') ||
         promptLower.includes('ambiguous'));
 
+    const nonEmptyContextFiles = request.contextFiles.filter(
+      (f) => f.content.trim().length > 0
+    );
     const contextSummary =
-      request.contextFiles.length > 0
-        ? `Referenced stage context: ${request.contextFiles.map((f) => f.name).join(', ')}.`
+      nonEmptyContextFiles.length > 0
+        ? `Referenced stage context: ${nonEmptyContextFiles.map((f) => f.name).join(', ')}.`
         : 'No stage context files attached.';
 
     let output = '';
@@ -454,7 +457,7 @@ export class LoremIpsumBackend implements LLMBackend {
           trimmedPrompt
             ? `Considering the author’s prompt: "${trimmedPrompt.slice(0, 120)}".`
             : 'No initial user prompt provided; running directly from instructions and attached context.',
-          `Checking attached context (${request.contextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
+          `Checking attached context (${nonEmptyContextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
           'Structuring the visible response and any required handoff artifacts separately from these reasoning notes.',
           '</think>',
         ].join('\n');
@@ -466,7 +469,7 @@ export class LoremIpsumBackend implements LLMBackend {
 
     const promptText = [
       request.systemPrompt,
-      ...request.contextFiles.map((f) => f.content),
+      ...nonEmptyContextFiles.map((f) => f.content),
       ...request.history.filter((h) => !h.excludedFromHistory).map((h) => h.content),
       request.prompt,
     ].join('\n');
@@ -1317,11 +1320,14 @@ export class OllamaBackend implements LLMBackend {
 export function buildOllamaMessages(
   request: BackendGenerateRequest
 ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+  const nonEmptyContextFiles = request.contextFiles.filter(
+    (f) => f.content.trim().length > 0
+  );
   const contextSection =
-    request.contextFiles.length > 0
+    nonEmptyContextFiles.length > 0
       ? [
           'Attached Context Files (provided source material — reference these directly):',
-          ...request.contextFiles.map(
+          ...nonEmptyContextFiles.map(
             (f) =>
               `--- BEGIN FILE: ${f.name} ---\n${f.content.trimEnd()}\n--- END FILE: ${f.name} ---`
           ),
@@ -1373,8 +1379,8 @@ export function buildOllamaMessages(
         ? `${baseUserContent}\n\n[Author directive: Proceed anyway using your best judgement despite earlier warnings.]`
         : baseUserContent;
       const manifestNote =
-        request.contextFiles.length > 0
-          ? `\n\n[Attached context files included above: ${request.contextFiles.map((f) => f.name).join(', ')}]`
+        nonEmptyContextFiles.length > 0
+          ? `\n\n[Attached context files included above: ${nonEmptyContextFiles.map((f) => f.name).join(', ')}]`
           : '';
       messages.push({
         role: 'user',

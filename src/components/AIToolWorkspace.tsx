@@ -31,6 +31,7 @@ import type {
 } from '../shared/types';
 import { ContextFilesPicker } from './ContextFilesPicker';
 import { InstructionsPanel } from './InstructionsPanel';
+import { RecommendedContextPanel } from './RecommendedContextPanel';
 import { MessageContent } from './MessageContent';
 import {
   formatTelemetrySummary,
@@ -64,6 +65,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
   const [missingContextFiles, setMissingContextFiles] = useState<string[]>([]);
+  const [emptyContextFiles, setEmptyContextFiles] = useState<string[]>([]);
   const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
   const [baseInstruction, setBaseInstruction] = useState('');
   const [taskInstruction, setTaskInstruction] = useState('');
@@ -195,12 +197,14 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         if (!cancelled) {
           onContextBreakdownChange(res.breakdown);
           setMissingContextFiles(res.missingFiles ?? []);
+          setEmptyContextFiles(res.emptyFiles ?? []);
         }
       })
       .catch(() => {
         if (!cancelled) {
           onContextBreakdownChange(null);
           setMissingContextFiles([]);
+          setEmptyContextFiles([]);
         }
       });
 
@@ -762,6 +766,19 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           </section>
         )}
 
+        {/* Recommended Context Files for Step / Layer */}
+        {instructionDefaults?.recommendedContext &&
+          instructionDefaults.recommendedContext.length > 0 && (
+            <RecommendedContextPanel
+              stagePath={stagePath}
+              recommendations={instructionDefaults.recommendedContext}
+              availableFiles={projectContextFiles}
+              selectedPaths={selectedContextFiles}
+              onChange={setSelectedContextFiles}
+              testId="step-recommended-context"
+            />
+          )}
+
         {/* Cross-Project Context Files Picker */}
         <ContextFilesPicker
           projectName={projectName}
@@ -769,6 +786,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           availableFiles={projectContextFiles}
           selectedPaths={selectedContextFiles}
           missingPaths={missingContextFiles}
+          emptyPaths={emptyContextFiles}
           onChange={setSelectedContextFiles}
           onFilesUploaded={async () => {
             await refreshContextFiles();

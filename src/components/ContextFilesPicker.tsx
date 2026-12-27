@@ -20,6 +20,7 @@ interface ContextFilesPickerProps {
   availableFiles: ProjectContextFileEntry[];
   selectedPaths: string[];
   missingPaths?: string[];
+  emptyPaths?: string[];
   onChange: (nextPaths: string[]) => void;
   onFilesUploaded?: () => Promise<void>;
   autoNote?: string;
@@ -81,6 +82,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
   availableFiles,
   selectedPaths,
   missingPaths = [],
+  emptyPaths = [],
   onChange,
   onFilesUploaded,
   autoNote,
@@ -95,9 +97,14 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const missingSet = useMemo(() => new Set(missingPaths), [missingPaths]);
+  const emptySet = useMemo(() => new Set(emptyPaths), [emptyPaths]);
   const activeMissing = useMemo(
     () => selectedPaths.filter((p) => missingSet.has(p)),
     [selectedPaths, missingSet]
+  );
+  const activeEmpty = useMemo(
+    () => selectedPaths.filter((p) => emptySet.has(p) && !missingSet.has(p)),
+    [selectedPaths, emptySet, missingSet]
   );
 
   useEffect(() => {
@@ -130,6 +137,10 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
 
   const removeMissingPaths = () => {
     onChange(selectedPaths.filter((p) => !missingSet.has(p)));
+  };
+
+  const removeEmptyPaths = () => {
+    onChange(selectedPaths.filter((p) => !emptySet.has(p)));
   };
 
   const { ancestorFolders, filteredGroups, totalMatches } = useMemo(() => {
@@ -307,6 +318,27 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
         </div>
       )}
 
+      {activeEmpty.length > 0 && (
+        <div
+          role="status"
+          data-testid={`${testId}-empty-warning`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200"
+        >
+          <span className="min-w-0 break-words">
+            {activeEmpty.length === 1
+              ? `1 empty file will be skipped to save context space: ${activeEmpty[0]}`
+              : `${activeEmpty.length} empty files will be skipped to save context space: ${activeEmpty.join(', ')}`}
+          </span>
+          <button
+            type="button"
+            onClick={removeEmptyPaths}
+            className="shrink-0 rounded border border-amber-300 dark:border-amber-700 px-2 py-0.5 text-[11px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+          >
+            Remove empty
+          </button>
+        </div>
+      )}
+
       {/* Single unified list of attached context files (all sent identically to the model) */}
       {selectedPaths.length > 0 && (
         <div
@@ -315,6 +347,7 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
         >
           {selectedPaths.map((relPath) => {
             const isMissing = missingSet.has(relPath);
+            const isEmpty = !isMissing && emptySet.has(relPath);
             const label = relPath.split('/').pop() || relPath;
             const isLocal =
               (stagePath === '' && !relPath.includes('/')) ||
@@ -330,11 +363,20 @@ export const ContextFilesPicker: React.FC<ContextFilesPickerProps> = ({
             return (
               <span
                 key={relPath}
-                title={isMissing ? `${relPath} (missing or unreadable)` : relPath}
+                title={
+                  isMissing
+                    ? `${relPath} (missing or unreadable)`
+                    : isEmpty
+                    ? `${relPath} (empty — excluded from AI context)`
+                    : relPath
+                }
                 data-missing={isMissing ? 'true' : undefined}
+                data-empty={isEmpty ? 'true' : undefined}
                 className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono ${
                   isMissing
                     ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/60 text-red-800 dark:text-red-200'
+                    : isEmpty
+                    ? 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200'
                     : 'border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
                 }`}
               >

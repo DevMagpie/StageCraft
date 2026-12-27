@@ -2093,4 +2093,220 @@ test('deleteStageLayer rejects unsafe/root paths, deletes leaf siblings safely, 
   }
 });
 
+test('every Sp_* step and stage layer returns valid recommended context entries via getStepRecommendedContext and buildInstructionDefaults', async () => {
+  const {
+    STEP_RECOMMENDED_CONTEXT,
+    LAYER_RECOMMENDED_CONTEXT,
+    getStepRecommendedContext,
+  } = await import('./recommendedContext');
+  const { buildInstructionDefaults } = await import('./instructions');
+  const { DEFAULT_REGISTRY } = await import('./registry');
+
+  const spStepIds: string[] = [];
+  for (const stage of DEFAULT_REGISTRY.stages) {
+    for (const step of stage.steps ?? []) {
+      spStepIds.push(step.id);
+    }
+  }
+  assert.ok(spStepIds.length >= 30, 'Expected full set of registered Sp_* steps');
+  assert.ok(spStepIds.includes('Sp_12_DraftBeat'));
+  assert.ok(spStepIds.includes('Sp_12_AssembleScene'));
+
+  // Every registered Sp_* step must have an explicit entry with non-empty fileName, sourceLayer, reason
+  for (const stepId of spStepIds) {
+    const entries = STEP_RECOMMENDED_CONTEXT[stepId];
+    assert.ok(Array.isArray(entries) && entries.length > 0, `Missing recommended context for ${stepId}`);
+    for (const entry of entries) {
+      assert.ok(entry.fileName.trim().length > 0, `Empty fileName in ${stepId}`);
+      assert.ok(entry.sourceLayer.trim().length > 0, `Empty sourceLayer in ${stepId}`);
+      assert.ok(entry.reason.trim().length > 0, `Empty reason in ${stepId}`);
+    }
+
+    // Works with or without Sp_ prefix when prefix === 'Sp_'
+    const stripped = stepId.replace(/^Sp_/, '');
+    assert.deepEqual(getStepRecommendedContext(stripped, 'Sp_'), entries);
+  }
+
+  // Every layer fallback has non-empty valid recommendations
+  const expectedLayers = [
+    'Root',
+    'St_0',
+    'St_1',
+    'St_2',
+    'St_3',
+    'St_4',
+    'St_5',
+    'St_6',
+    'St_7',
+    'St_8',
+    'St_9',
+    'St_10',
+    'St_11',
+    'St_12',
+    'St_Diag',
+  ];
+  for (const layerId of expectedLayers) {
+    const entries = LAYER_RECOMMENDED_CONTEXT[layerId];
+    assert.ok(Array.isArray(entries) && entries.length > 0, `Missing layer fallback for ${layerId}`);
+    const stagePath = layerId === 'Root' ? '' : `${layerId}/0`;
+    assert.deepEqual(getStepRecommendedContext('single_shot_ai', 'To_', stagePath), entries);
+  }
+
+  // buildInstructionDefaults wires recommendedContext cleanly for steps and beat-to-prose
+  const fakeSettings = {
+    stagePath: 'St_0/0',
+    ancestorScopes: [],
+    values: {
+      backend: 'lorem_ipsum',
+      model: 'lorem-editorial-v1',
+      temperature: 0.7,
+      num_ctx: 4096,
+      max_tokens: 1024,
+      keep_alive: '5m',
+      system_prompt: 'Base prompt.',
+    },
+    provenance: {},
+  };
+
+  for (const check of [
+    { toolId: 'Sp_0_PremiseInterview', stagePath: 'St_0/0', expectFile: 'outline.md' },
+    { toolId: 'Sp_1_MacroArc', stagePath: 'St_0/0/St_1/0', expectFile: 'premise.md' },
+    { toolId: 'Sp_12_DraftBeat', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0', isBeatProse: true, expectFile: 'style_guide.md' },
+    { toolId: 'Sp_12_AssembleScene', stagePath: 'St_0/0/St_1/0/St_4/0/St_7/0/St_10/0/St_12/0', expectFile: 'story_beats.yaml' },
+  ]) {
+    const defaults = buildInstructionDefaults({
+      registry: DEFAULT_REGISTRY,
+      settings: fakeSettings,
+      toolId: check.toolId,
+      prefix: 'Sp_',
+      stagePath: check.stagePath,
+      isBeatProse: check.isBeatProse,
+    });
+    assert.ok(
+      defaults.recommendedContext?.some((r) => r.fileName === check.expectFile),
+      `Expected ${check.toolId} to recommend ${check.expectFile}`
+    );
+  }
+});
+
+test('empty and whitespace-only context files are excluded from loader, beat auto-context, token breakdown, and AI message builders', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-emptyctx-'));
+  try {
+    await createProject(tmpDir, 'EmptyCtxBook', false);
+    const projectDir = path.join(tmpDir, 'EmptyCtxBook');
+    const st0 = await createChildStage(tmpDir, 'EmptyCtxBook', '', 'St_0');
+
+    await fs.writeFile(path.join(projectDir, 'empty.md'), '', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'whitespace.md'), '   \n\t\r\n  ', 'utf8');
+    await fs.writeFile(path.join(projectDir, 'filled.md'), 'Canon lore that matters.', 'utf8');
+
+    // Non-strict load excludes empty & whitespace-only without treating them as missing
+    const nonStrict = await loadProjectContextFiles({
+      projectsDir: tmpDir,
+      projectName: 'EmptyCtxBook',
+      stagePath: st0.stagePath,
+      refs: ['empty.md', 'whitespace.md', 'filled.md'],
+      strict: false,
+    });
+    assert.deepEqual(nonStrict.loaded.map((f) => f.name), ['filled.md']);
+    assert.deepEqual(nonStrict.empty, ['empty.md', 'whitespace.md']);
+    assert.deepEqual(nonStrict.missing, []);
+
+    // Strict load also safely skips empty files instead of throwing
+    const strictRes = await loadProjectContextFiles({
+      projectsDir: tmpDir,
+      projectName: 'EmptyCtxBook',
+      stagePath: st0.stagePath,
+      refs: ['empty.md', 'whitespace.md', 'filled.md'],
+      strict: true,
+    });
+    assert.deepEqual(strictRes.loaded.map((f) => f.name), ['filled.md']);
+    assert.deepEqual(strictRes.empty, ['empty.md', 'whitespace.md']);
+
+    // Beat auto-context skips empty/whitespace-only previous beat output
+    const autoEmpty = buildBeatAutoContextFiles(
+      { beat: { index: 1, title: 'Next Beat', intent: 'Follow up.' } },
+      {
+        beat: { index: 0, title: 'Prev Beat', intent: 'Setup.' },
+        activeRun: { output: '   \n  ' } as never,
+      }
+    );
+    assert.deepEqual(autoEmpty.map((f) => f.name), ['beat_1_spec.md']);
+
+    // Token breakdown ignores empty/whitespace-only entries (no +8 header token waste)
+    const breakdown = calculateContextBreakdown({
+      maxContextTokens: 4096,
+      systemPrompt: 'System.',
+      selectedFiles: [
+        { name: 'empty.md', content: '' },
+        { name: 'whitespace.md', content: '  \n\t ' },
+        { name: 'filled.md', content: 'Canon lore that matters.' },
+      ],
+      prompt: 'Draft.',
+    });
+    assert.deepEqual(breakdown.fileBreakdown.map((f) => f.name), ['filled.md']);
+
+    // Direct buildOllamaMessages call filters empty files from both context block and Turn 2+ manifest
+    const messages = buildOllamaMessages({
+      model: 'llama3.1:8b',
+      systemPrompt: 'System.',
+      contextFiles: [
+        { name: 'empty.md', content: '' },
+        { name: 'whitespace.md', content: '\n   \t' },
+        { name: 'filled.md', content: 'Canon lore that matters.' },
+      ],
+      prompt: 'Follow up',
+      history: [
+        { role: 'user', content: 'Initial turn', timestamp: new Date().toISOString() },
+        { role: 'assistant', content: 'Reply', timestamp: new Date().toISOString() },
+      ],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    const combined = messages.map((m) => m.content).join('\n');
+    assert.ok(combined.includes('filled.md'));
+    assert.ok(!combined.includes('empty.md'));
+    assert.ok(!combined.includes('whitespace.md'));
+
+    // When ALL context files are empty, no "Attached Context Files" wrapper is emitted at all
+    const allEmptyMessages = buildOllamaMessages({
+      model: 'llama3.1:8b',
+      systemPrompt: 'System.',
+      contextFiles: [
+        { name: 'empty.md', content: '' },
+        { name: 'whitespace.md', content: '  \n  ' },
+      ],
+      prompt: 'Hello',
+      history: [],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    assert.equal(allEmptyMessages[1].content, 'Hello');
+
+    // LoremIpsumBackend ignores empty files in output summary & references
+    const mockBackend = new LoremIpsumBackend('lorem_ipsum', { default_model: 'lorem-editorial-v1' });
+    const mockResult = await mockBackend.generate({
+      model: 'lorem-editorial-v1',
+      systemPrompt: 'System.',
+      contextFiles: [
+        { name: 'empty.md', content: '' },
+        { name: 'whitespace.md', content: '   \n' },
+      ],
+      prompt: 'Draft something.',
+      history: [],
+      temperature: 0.7,
+      numCtx: 4096,
+      maxTokens: 256,
+    });
+    assert.match(mockResult.output, /No stage context files attached/);
+    assert.ok(!mockResult.output.includes('empty.md'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
+
 

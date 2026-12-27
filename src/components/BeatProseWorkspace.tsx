@@ -32,6 +32,7 @@ import type {
 } from '../shared/types';
 import { ContextFilesPicker } from './ContextFilesPicker';
 import { InstructionsPanel } from './InstructionsPanel';
+import { RecommendedContextPanel } from './RecommendedContextPanel';
 import { MessageContent } from './MessageContent';
 import {
   formatTelemetrySummary,
@@ -111,6 +112,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
   const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
   const [missingContextFiles, setMissingContextFiles] = useState<string[]>([]);
+  const [emptyContextFiles, setEmptyContextFiles] = useState<string[]>([]);
   const [instructionDefaults, setInstructionDefaults] = useState<InstructionDefaults | null>(null);
   const [baseInstruction, setBaseInstruction] = useState('');
   const [taskInstruction, setTaskInstruction] = useState('');
@@ -243,12 +245,14 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
         if (!cancelled) {
           onContextBreakdownChange(res.breakdown);
           setMissingContextFiles(res.missingFiles ?? []);
+          setEmptyContextFiles(res.emptyFiles ?? []);
         }
       })
       .catch(() => {
         if (!cancelled) {
           onContextBreakdownChange(null);
           setMissingContextFiles([]);
+          setEmptyContextFiles([]);
         }
       });
     return () => {
@@ -799,6 +803,19 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
           testId="beat-instructions-panel"
         />
 
+        {/* Recommended Context Files for Beat-to-Prose Layer */}
+        {instructionDefaults?.recommendedContext &&
+          instructionDefaults.recommendedContext.length > 0 && (
+            <RecommendedContextPanel
+              stagePath={stagePath}
+              recommendations={instructionDefaults.recommendedContext}
+              availableFiles={projectContextFiles}
+              selectedPaths={selectedContextFiles}
+              onChange={setSelectedContextFiles}
+              testId="beat-recommended-context"
+            />
+          )}
+
         {/* Extra Cross-Project Context Files */}
         <ContextFilesPicker
           projectName={projectName}
@@ -806,6 +823,7 @@ export const BeatProseWorkspace: React.FC<BeatProseWorkspaceProps> = ({
           availableFiles={projectContextFiles}
           selectedPaths={selectedContextFiles}
           missingPaths={missingContextFiles}
+          emptyPaths={emptyContextFiles}
           onChange={setSelectedContextFiles}
           onFilesUploaded={refreshContextFiles}
           title="Extra Context Files"

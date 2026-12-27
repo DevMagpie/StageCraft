@@ -609,7 +609,11 @@ async function createApp() {
         historyMessages: history.filter((m) => !m.excludedFromHistory),
       });
 
-      res.json({ breakdown, missingFiles: contextResult.missing });
+      res.json({
+        breakdown,
+        missingFiles: contextResult.missing,
+        emptyFiles: contextResult.empty,
+      });
     } catch (err) {
       sendError(res, err);
     }

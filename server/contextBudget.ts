@@ -22,10 +22,12 @@ export function calculateContextBreakdown(params: {
     estimateTokenCount(params.systemPrompt) +
     estimateTokenCount(params.overrideSummary ?? '');
 
-  const fileBreakdown = params.selectedFiles.map((file) => ({
-    name: file.name,
-    tokens: estimateTokenCount(file.content) + 8, // file header framing overhead
-  }));
+  const fileBreakdown = params.selectedFiles
+    .filter((file) => file.content.trim().length > 0)
+    .map((file) => ({
+      name: file.name,
+      tokens: estimateTokenCount(file.content) + 8, // file header framing overhead
+    }));
 
   const stageFilesTokens = fileBreakdown.reduce((acc, item) => acc + item.tokens, 0);
 

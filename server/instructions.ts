@@ -1,5 +1,6 @@
 import type { EffectiveSettings, InstructionDefaults, RegistryConfig } from '../src/shared/types.ts';
 import { formatArtifactContractPrompt, getStepArtifactSpecs } from './artifacts.ts';
+import { getStepRecommendedContext } from './recommendedContext.ts';
 import { extractStageIdFromPath } from './stageTemplates.ts';
 
 export const MAX_INSTRUCTION_CHARS = 16_000;
@@ -268,6 +269,11 @@ export function buildInstructionDefaults(params: {
     stagePath: params.stagePath,
   });
   const expectedArtifacts = getStepArtifactSpecs(params.toolId, params.prefix);
+  const recommendedContext = getStepRecommendedContext(
+    params.toolId,
+    params.prefix,
+    params.stagePath
+  );
 
   return {
     toolId: params.toolId,
@@ -277,5 +283,6 @@ export function buildInstructionDefaults(params: {
     taskInstruction: task.taskInstruction,
     taskSourceLabel: task.taskSourceLabel,
     ...(expectedArtifacts.length > 0 ? { expectedArtifacts } : {}),
+    ...(recommendedContext.length > 0 ? { recommendedContext } : {}),
   };
 }
