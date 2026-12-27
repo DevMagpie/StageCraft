@@ -5,6 +5,7 @@ import {
   Layers,
   MessageSquareText,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type { StageNode, ToolKind } from '../shared/types';
 
@@ -13,6 +14,7 @@ interface ProjectGraphViewProps {
   tree: StageNode;
   activeStagePath: string;
   onSelectStage: (stagePath: string) => void;
+  onRequestDeleteLayer: (layer: StageNode) => void;
   onOpenTool: (params: {
     stagePath: string;
     toolId: string;
@@ -94,6 +96,7 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
   tree,
   activeStagePath,
   onSelectStage,
+  onRequestDeleteLayer,
   onOpenTool,
 }) => {
   const layout = useMemo(() => computeTreeLayout(tree), [tree]);
@@ -305,22 +308,36 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                       </button>
                     </>
                   )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenTool({
-                        stagePath: node.stagePath,
-                        toolId: 'child_stage_creator',
-                        toolLabel: 'Child Stage Creator',
-                        kind: 'child-stage-creator',
-                      })
-                    }
-                    title={`Create Child Stage under ${node.label}`}
-                    aria-label={`Create Child Stage under ${node.label}`}
-                    className="ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
-                  >
-                    <FolderPlus className="w-3 h-3" aria-hidden="true" />
-                  </button>
+                  <div className="ml-auto flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenTool({
+                          stagePath: node.stagePath,
+                          toolId: 'child_stage_creator',
+                          toolLabel: 'Child Stage Creator',
+                          kind: 'child-stage-creator',
+                        })
+                      }
+                      title={`Create Child Stage under ${node.label}`}
+                      aria-label={`Create Child Stage under ${node.label}`}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                    {node.stagePath !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => onRequestDeleteLayer(node)}
+                        title={`Delete layer ${node.label} (${node.stagePath})`}
+                        aria-label={`Delete layer ${node.label}`}
+                        data-testid={`graph-delete-layer-${node.id}`}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

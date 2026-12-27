@@ -10,6 +10,7 @@ import {
   MessageSquareText,
   Play,
   Sparkles,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -26,6 +27,7 @@ interface LeftSidebarProps {
   activeStagePath: string;
   onOpenProjectsTool: () => void;
   onSelectStage: (stagePath: string) => void;
+  onRequestDeleteLayer: (layer: StageNode) => void;
   onOpenTool: (params: {
     stagePath: string;
     toolId: string;
@@ -58,6 +60,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   activeStagePath,
   onOpenProjectsTool,
   onSelectStage,
+  onRequestDeleteLayer,
   onOpenTool,
 }) => {
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
@@ -112,7 +115,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     return (
       <div key={node.id} className="select-none">
         <div
-          className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${
+          className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-xs ${
             isActive
               ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
@@ -153,6 +156,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               )}
             </div>
           </button>
+          {node.stagePath !== '' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestDeleteLayer(node);
+              }}
+              title={`Delete layer ${node.label} (${node.stagePath})`}
+              aria-label={`Delete layer ${node.label}`}
+              data-testid={`sidebar-delete-layer-${node.id}`}
+              className={`p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 transition-opacity shrink-0 cursor-pointer ${
+                isActive
+                  ? 'opacity-100'
+                  : 'opacity-70 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100 focus-visible:opacity-100'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         {isExpanded && (

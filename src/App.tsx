@@ -4,6 +4,7 @@ import { api } from './api/client';
 import { AIToolWorkspace } from './components/AIToolWorkspace';
 import { BeatProseWorkspace } from './components/BeatProseWorkspace';
 import { ChildStageCreatorTool } from './components/ChildStageCreatorTool';
+import { DeleteLayerModal } from './components/DeleteLayerModal';
 import { FileEditorTool } from './components/FileEditorTool';
 import { GitCommitModal } from './components/GitCommitModal';
 import { LeftSidebar } from './components/LeftSidebar';
@@ -19,6 +20,7 @@ import type {
   ProjectSummary,
   ProjectWorkspaceState,
   SettingValueMap,
+  StageNode,
   ToolKind,
   WorkspaceTab,
 } from './shared/types';
@@ -65,6 +67,10 @@ export default function App() {
   const [commitSuggestion, setCommitSuggestion] = useState<GitCommitSuggestion | null>(null);
   const [isCommitting, setIsCommitting] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
+
+  const [layerPendingDelete, setLayerPendingDelete] = useState<StageNode | null>(null);
+  const [isDeletingLayer, setIsDeletingLayer] = useState(false);
+  const [deleteLayerError, setDeleteLayerError] = useState<string | null>(null);
 
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
@@ -339,6 +345,45 @@ export default function App() {
     }
   };
 
+  const handleRequestDeleteLayer = (layer: StageNode) => {
+    if (!layer.stagePath) return;
+    setDeleteLayerError(null);
+    setLayerPendingDelete(layer);
+  };
+
+  const handleConfirmDeleteLayer = async (layer: StageNode) => {
+    if (!activeProjectName || !layer.stagePath) return;
+    setIsDeletingLayer(true);
+    setDeleteLayerError(null);
+    try {
+      const res = await api.deleteStageLayer(activeProjectName, layer.stagePath);
+      const removedPath = res.deleted.stagePath;
+      const isRemovedOrChild = (sp: string) =>
+        sp === removedPath || sp.startsWith(`${removedPath}/`);
+
+      const graphTabId = `graph-${activeProjectName}`;
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.pinned || !isRemovedOrChild(t.stagePath));
+        return next.length > 0 ? next : [makeGraphTab(activeProjectName)];
+      });
+      if (activeTab && isRemovedOrChild(activeTab.stagePath)) {
+        setActiveTabId(graphTabId);
+      }
+      if (isRemovedOrChild(selectedStagePath)) {
+        setSelectedStagePath(res.deleted.parentStagePath);
+      }
+
+      setLayerPendingDelete(null);
+      await refreshWorkspace(activeProjectName, false);
+      setCommitError(null);
+      setCommitSuggestion(res.commitSuggestion);
+    } catch (err) {
+      setDeleteLayerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsDeletingLayer(false);
+    }
+  };
+
   if (loadingWorkspace && !workspace && tabs.length === 0) {
     return (
       <div className="h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-300">
@@ -386,6 +431,10 @@ export default function App() {
                 setSelectedStagePath(sp);
                 setLeftDrawerOpen(false);
               }}
+              onRequestDeleteLayer={(layer) => {
+                setLeftDrawerOpen(false);
+                handleRequestDeleteLayer(layer);
+              }}
               onOpenTool={handleOpenTool}
             />
           )}
@@ -403,6 +452,10 @@ export default function App() {
                 onSelectStage={(sp) => {
                   setSelectedStagePath(sp);
                   setLeftDrawerOpen(false);
+                }}
+                onRequestDeleteLayer={(layer) => {
+                  setLeftDrawerOpen(false);
+                  handleRequestDeleteLayer(layer);
                 }}
                 onOpenTool={handleOpenTool}
               />
@@ -470,6 +523,7 @@ export default function App() {
                 tree={workspace.tree}
                 activeStagePath={selectedStagePath}
                 onSelectStage={setSelectedStagePath}
+                onRequestDeleteLayer={handleRequestDeleteLayer}
                 onOpenTool={handleOpenTool}
               />
             )}
@@ -600,6 +654,17 @@ export default function App() {
           </div>
         )}
       </div>
+
+      <DeleteLayerModal
+        layer={layerPendingDelete}
+        isDeleting={isDeletingLayer}
+        error={deleteLayerError}
+        onConfirm={handleConfirmDeleteLayer}
+        onCancel={() => {
+          setLayerPendingDelete(null);
+          setDeleteLayerError(null);
+        }}
+      />
 
       <GitCommitModal
         suggestion={commitSuggestion}

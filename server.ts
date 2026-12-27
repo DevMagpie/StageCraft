@@ -45,6 +45,7 @@ import {
   createChildStage,
   createProject,
   deleteProject,
+  deleteStageLayer,
   dismissRunUpwardWarning,
   ensureStarterProject,
   getStageEffectiveSettings,
@@ -418,6 +419,29 @@ async function createApp() {
           recommendedMessage: `Create child stage ${created.stageId}/${created.iteration}`,
           summary: `Initialized stage folder ${created.relativeToProject}`,
           changedPaths: [created.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/projects/:name/stages', async (req, res) => {
+    try {
+      const stagePath = String(req.query.stagePath ?? req.body?.stagePath ?? '');
+      const deleted = await deleteStageLayer(PROJECTS_DIR, req.params.name, stagePath);
+      const nestedNote =
+        deleted.deletedDescendantCount > 0
+          ? ` (+${deleted.deletedDescendantCount} nested ${
+              deleted.deletedDescendantCount === 1 ? 'layer' : 'layers'
+            })`
+          : '';
+      res.json({
+        deleted,
+        commitSuggestion: {
+          recommendedMessage: `Delete layer ${deleted.stagePath}${nestedNote}`,
+          summary: `Removed stage folder ${deleted.relativeToProject}${nestedNote}`,
+          changedPaths: [deleted.relativeToProject, AUTHORSHIP_SIDECAR_FILE],
         },
       });
     } catch (err) {

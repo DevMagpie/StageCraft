@@ -24,6 +24,7 @@ import {
   ITERATION_DIR_RE,
   normalizeStageId,
   resolveStageDirectory,
+  SAFE_STAGE_ID_RE,
   validateFileName,
   validateProjectName,
   validateToolOrStepFolderName,
@@ -756,6 +757,84 @@ export async function createChildStage(
     iteration: iterStr,
     stagePath,
     relativeToProject: path.relative(projectDir, iterDir),
+  };
+}
+
+export async function deleteStageLayer(
+  projectsDir: string,
+  projectName: string,
+  rawStagePath: string
+): Promise<{
+  stagePath: string;
+  relativeToProject: string;
+  parentStagePath: string;
+  deletedDescendantCount: number;
+  cleanedParentContainer: boolean;
+}> {
+  const validName = validateProjectName(projectName);
+  const trimmed = rawStagePath.trim();
+  if (!trimmed || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.startsWith('/')) {
+    throw new Error('Invalid stage layer path. Project Root cannot be deleted.');
+  }
+
+  const segments = trimmed.split('/').filter(Boolean);
+  if (segments.length < 2 || segments.length % 2 !== 0) {
+    throw new Error(`Invalid stage layer path: "${rawStagePath}". Expected St_*/<iteration>.`);
+  }
+  for (let i = 0; i < segments.length; i += 2) {
+    const stSeg = segments[i];
+    const iterSeg = segments[i + 1];
+    if (
+      stSeg === '.' ||
+      stSeg === '..' ||
+      iterSeg === '.' ||
+      iterSeg === '..' ||
+      !SAFE_STAGE_ID_RE.test(stSeg) ||
+      !ITERATION_DIR_RE.test(iterSeg)
+    ) {
+      throw new Error(`Invalid stage layer path: "${rawStagePath}".`);
+    }
+  }
+
+  const normalizedStagePath = segments.join('/');
+  const parentStagePath = segments.slice(0, -2).join('/');
+  const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
+  const targetDir = resolveStageDirectory(projectDir, normalizedStagePath);
+  if (targetDir === projectDir) {
+    throw new Error('Project Root cannot be deleted.');
+  }
+
+  const stat = await fs.lstat(targetDir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Invalid stage layer directory: "${normalizedStagePath}".`);
+  }
+
+  const deletedDescendantCount = await countStageIterations(targetDir);
+  await fs.rm(targetDir, { recursive: true, force: true });
+
+  // Clean up the enclosing St_* folder if this was its last iteration
+  let cleanedParentContainer = false;
+  const stageTypeDir = assertPathInside(projectDir, path.dirname(targetDir));
+  if (stageTypeDir !== projectDir) {
+    try {
+      const remaining = await fs.readdir(stageTypeDir);
+      if (remaining.length === 0) {
+        await fs.rmdir(stageTypeDir);
+        cleanedParentContainer = true;
+      }
+    } catch {
+      // Ignore cleanup race / missing folder
+    }
+  }
+
+  await syncProjectAuthorship(projectsDir, validName, { forceWrite: true });
+
+  return {
+    stagePath: normalizedStagePath,
+    relativeToProject: path.relative(projectDir, targetDir),
+    parentStagePath,
+    deletedDescendantCount,
+    cleanedParentContainer,
   };
 }
 

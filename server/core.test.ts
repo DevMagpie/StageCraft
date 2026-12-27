@@ -32,6 +32,7 @@ import {
 import {
   createChildStage,
   createProject,
+  deleteStageLayer,
   listProjectContextFiles,
   listStageFiles,
   listToolRuns,
@@ -2048,4 +2049,48 @@ test('unified contextFiles pipeline handles no-starter Outline.md flow, prevents
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('deleteStageLayer rejects unsafe/root paths, deletes leaf siblings safely, and removes nested descendants + empty containers', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-dellayer-'));
+  try {
+    await createProject(tmpDir, 'LayerBook', false);
+    const projectDir = path.join(tmpDir, 'LayerBook');
+
+    // Create St_0/0, St_0/1, and nested St_0/0/St_1/0
+    const st0_0 = await createChildStage(tmpDir, 'LayerBook', '', 'St_0');
+    const st0_1 = await createChildStage(tmpDir, 'LayerBook', '', 'St_0');
+    const st1_0 = await createChildStage(tmpDir, 'LayerBook', st0_0.stagePath, 'St_1');
+    assert.equal(st0_0.stagePath, 'St_0/0');
+    assert.equal(st0_1.stagePath, 'St_0/1');
+    assert.equal(st1_0.stagePath, 'St_0/0/St_1/0');
+
+    // Reject root, container-only, .git, and traversal paths
+    await assert.rejects(() => deleteStageLayer(tmpDir, 'LayerBook', ''), /Invalid stage layer path/);
+    await assert.rejects(() => deleteStageLayer(tmpDir, 'LayerBook', 'St_0'), /Invalid stage layer path/);
+    await assert.rejects(() => deleteStageLayer(tmpDir, 'LayerBook', '.git/0'), /Invalid stage layer path/);
+    await assert.rejects(() => deleteStageLayer(tmpDir, 'LayerBook', 'St_0/../St_0/0'), /Invalid stage layer path/);
+
+    // Deleting leaf sibling St_0/1 leaves St_0 container and St_0/0 intact
+    const delLeaf = await deleteStageLayer(tmpDir, 'LayerBook', 'St_0/1');
+    assert.equal(delLeaf.stagePath, 'St_0/1');
+    assert.equal(delLeaf.parentStagePath, 'St_0/1'.split('/').slice(0, -2).join('/'));
+    assert.equal(delLeaf.deletedDescendantCount, 0);
+    assert.equal(delLeaf.cleanedParentContainer, false);
+    await fs.access(path.join(projectDir, 'St_0', '0', 'notes.md'));
+    await assert.rejects(() => fs.access(path.join(projectDir, 'St_0', '1')));
+
+    // Deleting St_0/0 removes nested St_1/0 too and cleans up empty St_0 container
+    const delParent = await deleteStageLayer(tmpDir, 'LayerBook', 'St_0/0');
+    assert.equal(delParent.stagePath, 'St_0/0');
+    assert.equal(delParent.parentStagePath, '');
+    assert.equal(delParent.deletedDescendantCount, 1);
+    assert.equal(delParent.cleanedParentContainer, true);
+    await assert.rejects(() => fs.access(path.join(projectDir, 'St_0')));
+    // Project root still exists and authorship.yaml remains valid
+    await fs.access(path.join(projectDir, 'authorship.yaml'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

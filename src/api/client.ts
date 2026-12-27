@@ -213,6 +213,23 @@ export const api = {
       body: JSON.stringify({ parentStagePath, stageId }),
     }),
 
+  deleteStageLayer: (projectName: string, stagePath: string) =>
+    requestJson<{
+      deleted: {
+        stagePath: string;
+        relativeToProject: string;
+        parentStagePath: string;
+        deletedDescendantCount: number;
+        cleanedParentContainer: boolean;
+      };
+      commitSuggestion: GitCommitSuggestion;
+    }>(
+      `/api/projects/${encodeURIComponent(projectName)}/stages?stagePath=${encodeURIComponent(
+        stagePath
+      )}`,
+      { method: 'DELETE' }
+    ),
+
   getSettings: (projectName: string, stagePath: string) =>
     requestJson<{ settings: EffectiveSettings }>(
       `/api/projects/${encodeURIComponent(projectName)}/settings?stagePath=${encodeURIComponent(
