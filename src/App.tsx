@@ -215,6 +215,21 @@ export default function App() {
     });
   };
 
+  const handleOpenFileEditor = (targetStagePath: string, fileName?: string) => {
+    setSelectedStagePath(targetStagePath);
+    const scopeShort = targetStagePath || 'Root';
+    openOrFocusTab({
+      id: `tool-file_editor-${targetStagePath || 'root'}`,
+      title: `Basic File Editor · ${scopeShort}`,
+      kind: 'file-editor',
+      pinned: false,
+      stagePath: targetStagePath,
+      toolId: 'file_editor',
+      toolLabel: 'Basic File Editor',
+      initialFile: fileName,
+    });
+  };
+
   const handleCloseTab = (tabId: string) => {
     setTabs((prev) => {
       const target = prev.find((t) => t.id === tabId);
@@ -572,6 +587,7 @@ export default function App() {
                   if (suggestion) setCommitSuggestion(suggestion);
                 }}
                 onOpenParentStage={handleOpenParentStage}
+                onOpenFileEditor={handleOpenFileEditor}
               />
             )}
 

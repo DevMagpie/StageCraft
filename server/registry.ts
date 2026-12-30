@@ -154,6 +154,17 @@ export const DEFAULT_REGISTRY: RegistryConfig = {
           recommendedNext: [],
         },
         {
+          id: 'layer_notes_builder',
+          label: 'Layer Notes Builder',
+          description:
+            'Auto-selects expected files for this layer plus previous layer(s) notes.md files to synthesize a clean notes.md draft, surfacing missing details outside the file.',
+          kind: 'interactive-notes-ai',
+          outputPrefix: 'To_',
+          hidden: false,
+          disabled: false,
+          recommendedNext: [],
+        },
+        {
           id: 'child_stage_creator',
           label: 'Child Stage Creator',
           description: 'Create numbered child stage folders under the active stage.',
@@ -764,5 +775,28 @@ export async function ensureRegistryYaml(projectsDir: string): Promise<RegistryC
   if (!Array.isArray(parsed.stages)) {
     return DEFAULT_REGISTRY;
   }
+
+  // Reconcile newly added default St_Gen utility tools into existing v2 registry.yaml
+  // without altering existing entries or hidden/disabled customizations.
+  const defaultGen = DEFAULT_REGISTRY.stages.find((s) => s.id === 'St_Gen');
+  const existingGen = parsed.stages.find((s) => s.id === 'St_Gen');
+  if (defaultGen && existingGen && Array.isArray(existingGen.tools)) {
+    const existingIds = new Set(existingGen.tools.map((t) => t.id));
+    const missingTools = defaultGen.tools.filter((t) => !existingIds.has(t.id));
+    if (missingTools.length > 0) {
+      const insertIdx = existingGen.tools.findIndex((t) => t.id === 'child_stage_creator');
+      if (insertIdx >= 0) {
+        existingGen.tools.splice(insertIdx, 0, ...missingTools.map((t) => ({ ...t })));
+      } else {
+        existingGen.tools.push(...missingTools.map((t) => ({ ...t })));
+      }
+      const header =
+        '# Stagecraft Stage, Step, and Tool Registry (v2 — St_0..St_12 Like-With-Like Templates)\n' +
+        '# Code/template defaults inherit via `family` and `extends`. Project data nests strictly under physical parents.\n' +
+        '# Set hidden: true or disabled: true on any stage, step, or tool to hide or disable it in the UI.\n\n';
+      await fs.writeFile(filePath, header + YAML.stringify(parsed), 'utf8');
+    }
+  }
+
   return parsed;
 }

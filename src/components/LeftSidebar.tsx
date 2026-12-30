@@ -74,21 +74,31 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       ? generalStage.tools.filter((t) => !t.hidden)
       : [];
 
-  // All non-hidden steps across stages so any step can theoretically be invoked in any stage
-  const allSteps: Array<{ stageId: string; step: StepDefinition }> = [];
+  // Non-hidden steps (and any non-general stage-specific tools) grouped by the layer they typically belong to
+  const stageGroups: Array<{
+    stageId: string;
+    stageLabel: string;
+    tools: ToolDefinition[];
+    steps: StepDefinition[];
+  }> = [];
   for (const st of registry.stages) {
-    if (st.hidden) continue;
-    for (const step of st.steps) {
-      if (!step.hidden) {
-        allSteps.push({ stageId: st.id, step });
-      }
+    if (st.hidden || st.id === 'St_Gen') continue;
+    const visibleTools = st.tools.filter((t) => !t.hidden);
+    const visibleSteps = st.steps.filter((s) => !s.hidden);
+    if (visibleTools.length > 0 || visibleSteps.length > 0) {
+      stageGroups.push({
+        stageId: st.id,
+        stageLabel: st.label,
+        tools: visibleTools,
+        steps: visibleSteps,
+      });
     }
   }
 
-  const toggleNode = (nodeId: string) => {
+  const toggleNode = (nodeId: string, currentlyExpanded: boolean) => {
     setExpandedNodes((prev) => ({
       ...prev,
-      [nodeId]: !(prev[nodeId] ?? true),
+      [nodeId]: !currentlyExpanded,
     }));
   };
 
@@ -104,7 +114,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       stageDef && !stageDef.hidden
         ? stageDef.steps.filter((s) => !s.hidden)
         : [];
-    const otherSteps = allSteps.filter((entry) => entry.stageId !== node.stageId);
+    const otherStageGroups = stageGroups.filter((group) => group.stageId !== node.stageId);
 
     const includeGeneral =
       !generalStage?.disabled &&
@@ -124,7 +134,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         >
           <button
             type="button"
-            onClick={() => toggleNode(node.id)}
+            onClick={() => toggleNode(node.id, isExpanded)}
             aria-label={isExpanded ? `Collapse ${node.label}` : `Expand ${node.label}`}
             aria-expanded={isExpanded}
             className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
@@ -137,7 +147,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSelectStage(node.stagePath)}
+            onClick={() => {
+              onSelectStage(node.stagePath);
+              toggleNode(node.id, isExpanded);
+            }}
+            aria-expanded={isExpanded}
             className="flex-1 flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
           >
             <FolderOpen className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
@@ -263,39 +277,91 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               );
             })}
 
-            {/* Any step callable in any stage */}
-            {otherSteps.length > 0 && (
-              <details className="group">
+            {/* Any step or stage-specific tool callable in any stage, grouped by typical layer */}
+            {otherStageGroups.length > 0 && (
+              <details className="group/other" data-testid={`other-steps-${node.id}`}>
                 <summary
                   style={{ paddingLeft: `${(depth + 1) * 12 + 16}px` }}
                   className="list-none flex items-center gap-1.5 py-1 pr-2 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                 >
-                  <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" />
-                  <span>Other Stage Steps</span>
+                  <ChevronRight className="w-3 h-3 shrink-0 transition-transform group-open/other:rotate-90" aria-hidden="true" />
+                  <span className="truncate">Other Stage Steps</span>
                 </summary>
-                <div className="space-y-0.5">
-                  {otherSteps.map(({ step }) => {
-                    const disabled = isStageDisabled || Boolean(step.disabled);
+                <div className="space-y-0.5 mt-0.5">
+                  {otherStageGroups.map((group) => {
+                    const itemCount = group.tools.length + group.steps.length;
                     return (
-                      <button
-                        key={`${node.id}-other-step-${step.id}`}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() =>
-                          onOpenTool({
-                            stagePath: node.stagePath,
-                            toolId: step.id,
-                            toolLabel: step.label,
-                            kind: step.toolKind,
-                            prefix: 'Sp_',
-                          })
-                        }
-                        style={{ paddingLeft: `${(depth + 2) * 12 + 16}px` }}
-                        className="w-full flex items-center gap-2 rounded-md py-1 pr-2 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-40 cursor-pointer"
+                      <details
+                        key={`${node.id}-other-layer-${group.stageId}`}
+                        className="group/layer"
+                        data-testid={`other-steps-layer-${node.id}-${group.stageId}`}
                       >
-                        <Play className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{step.label}</span>
-                      </button>
+                        <summary
+                          style={{ paddingLeft: `${(depth + 2) * 12 + 16}px` }}
+                          className="list-none flex items-center gap-1.5 rounded-md py-1 pr-2 text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                          title={`${group.stageId} — ${group.stageLabel}`}
+                        >
+                          <ChevronRight className="w-2.5 h-2.5 shrink-0 transition-transform group-open/layer:rotate-90" aria-hidden="true" />
+                          <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
+                            {group.stageId}
+                          </span>
+                          <span className="truncate flex-1">{group.stageLabel}</span>
+                          <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            {itemCount}
+                          </span>
+                        </summary>
+                        <div className="space-y-0.5">
+                          {group.tools.map((tool) => {
+                            const Icon = getToolIcon(tool.kind);
+                            const disabled = isStageDisabled || Boolean(tool.disabled);
+                            return (
+                              <button
+                                key={`${node.id}-other-tool-${tool.id}`}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  onOpenTool({
+                                    stagePath: node.stagePath,
+                                    toolId: tool.id,
+                                    toolLabel: tool.label,
+                                    kind: tool.kind,
+                                    prefix: tool.outputPrefix ?? 'To_',
+                                  })
+                                }
+                                style={{ paddingLeft: `${(depth + 3) * 12 + 16}px` }}
+                                className="w-full flex items-center gap-2 rounded-md py-1 pr-2 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-40 cursor-pointer"
+                              >
+                                <Icon className="w-2.5 h-2.5 shrink-0 text-blue-500" aria-hidden="true" />
+                                <span className="truncate">{tool.label}</span>
+                              </button>
+                            );
+                          })}
+                          {group.steps.map((step) => {
+                            const disabled = isStageDisabled || Boolean(step.disabled);
+                            return (
+                              <button
+                                key={`${node.id}-other-step-${step.id}`}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  onOpenTool({
+                                    stagePath: node.stagePath,
+                                    toolId: step.id,
+                                    toolLabel: step.label,
+                                    kind: step.toolKind,
+                                    prefix: 'Sp_',
+                                  })
+                                }
+                                style={{ paddingLeft: `${(depth + 3) * 12 + 16}px` }}
+                                className="w-full flex items-center gap-2 rounded-md py-1 pr-2 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-40 cursor-pointer"
+                              >
+                                <Play className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">{step.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </details>
                     );
                   })}
                 </div>
@@ -319,7 +385,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       <div className="p-2 border-b border-slate-200 dark:border-slate-800">
         <button
           type="button"
-          onClick={() => toggleNode('projects')}
+          onClick={() => toggleNode('projects', expandedNodes.projects ?? true)}
           aria-expanded={expandedNodes.projects ?? true}
           className="w-full flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer"
         >

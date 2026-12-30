@@ -215,7 +215,12 @@ export function resolveDefaultTaskInstruction(params: {
     }
 
     const matchedTool = stage.tools.find((t) => t.id === toolId);
-    if (matchedTool && matchedTool.id !== 'single_shot_ai' && matchedTool.id !== 'interactive_notes_ai') {
+    if (
+      matchedTool &&
+      matchedTool.id !== 'single_shot_ai' &&
+      matchedTool.id !== 'interactive_notes_ai' &&
+      matchedTool.id !== 'layer_notes_builder'
+    ) {
       const desc = matchedTool.description?.trim();
       return {
         toolLabel: matchedTool.label,
@@ -232,6 +237,26 @@ export function resolveDefaultTaskInstruction(params: {
     layerId === 'Root'
       ? `Layer default: ${defaults.label}`
       : `Layer default: ${layerId} (${defaults.label})`;
+
+  if (toolId === 'layer_notes_builder') {
+    const artifactPrompt = formatArtifactContractPrompt(getStepArtifactSpecs(toolId, prefix));
+    const baseTask = [
+      `Layer: ${layerId} — ${defaults.label}. Task: Layer Notes Builder.`,
+      'Synthesize a clean, well-structured `notes.md` for this layer using the attached expected layer files and previous layer(s) `notes.md` files.',
+      'Do NOT invent unbriefed facts, and do NOT place questions, TODOs, warnings, or missing-information checklists inside `notes.md`.',
+      'Missing Information Notice (keep STRICTLY OUTSIDE the `artifact:notes.md` block):',
+      'If any expected information is missing, contradictory, or ambiguous, list each gap briefly in its own fenced block:',
+      '```missing-info',
+      '- <specific missing detail or question>',
+      '```',
+      'When the author replies with missing details or requests a revision, emit an updated clean `artifact:notes.md` incorporating their answers and drop resolved items from `missing-info`.',
+    ].join('\n');
+    return {
+      toolLabel: 'Layer Notes Builder',
+      taskSourceLabel: `${layerSourcePrefix} · Layer Notes Builder`,
+      taskInstruction: artifactPrompt ? `${baseTask}\n\n${artifactPrompt}` : baseTask,
+    };
+  }
 
   if (interactiveMode || toolId === 'interactive_notes_ai') {
     return {

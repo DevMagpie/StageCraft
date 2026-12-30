@@ -9,8 +9,10 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileEdit,
   FileOutput,
   History,
+  RefreshCw,
   Send,
   Sparkles,
   User,
@@ -21,6 +23,11 @@ import {
   normalizeContextPaths,
   resolveAvailableContextPaths,
 } from '../shared/contextPaths';
+import {
+  LAYER_NOTES_TOOL_ID,
+  parseMissingInfoNotice,
+  selectLayerNotesAutoContext,
+} from '../shared/layerNotesContext';
 import type {
   ChatMessage,
   ContextBreakdown,
@@ -49,6 +56,7 @@ interface AIToolWorkspaceProps {
   onContextBreakdownChange: (breakdown: ContextBreakdown | null) => void;
   onRunMutated: (commitSuggestion: GitCommitSuggestion | null) => Promise<void>;
   onOpenParentStage?: (targetStagePath: string) => void;
+  onOpenFileEditor?: (targetStagePath: string, fileName?: string) => void;
 }
 
 export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
@@ -61,7 +69,9 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   onContextBreakdownChange,
   onRunMutated,
   onOpenParentStage,
+  onOpenFileEditor,
 }) => {
+  const isLayerNotesBuilder = toolId === LAYER_NOTES_TOOL_ID;
   const [projectContextFiles, setProjectContextFiles] = useState<ProjectContextFileEntry[]>([]);
   const [selectedContextFiles, setSelectedContextFiles] = useState<string[]>([]);
   const [missingContextFiles, setMissingContextFiles] = useState<string[]>([]);
@@ -91,6 +101,7 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
   const [expandedArtifact, setExpandedArtifact] = useState<string | null>(null);
   const [promotingArtifact, setPromotingArtifact] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const followUpRef = useRef<HTMLTextAreaElement | null>(null);
   const loadSeqRef = useRef(0);
 
   const refreshContextFiles = async () => {
@@ -148,6 +159,17 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
         if (latest.taskInstruction !== undefined) {
           setTaskInstruction(latest.taskInstruction);
         }
+      } else if (isLayerNotesBuilder) {
+        const autoSelected = selectLayerNotesAutoContext(
+          stagePath,
+          instRes?.instructions?.recommendedContext ?? [],
+          filesRes.files
+        );
+        setSelectedContextFiles(
+          autoSelected.selectedPaths.length > 0
+            ? autoSelected.selectedPaths
+            : currentStageFiles.slice(0, 3).map((f) => f.relativePath)
+        );
       } else {
         setSelectedContextFiles(currentStageFiles.slice(0, 3).map((f) => f.relativePath));
       }
@@ -766,6 +788,55 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
           </section>
         )}
 
+        {/* Auto-context summary for Layer Notes Builder */}
+        {isLayerNotesBuilder && (() => {
+          const autoInfo = selectLayerNotesAutoContext(
+            stagePath,
+            instructionDefaults?.recommendedContext ?? [],
+            projectContextFiles
+          );
+          const missingReq = autoInfo.missingExpected.filter((s) => !s.optional);
+          return (
+            <section
+              data-testid="layer-notes-auto-bar"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 space-y-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Automatic Layer Context
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Selects expected files for this layer ({autoInfo.expectedMatchedPaths.length} matched) plus previous layer(s) <span className="font-mono">notes.md</span> ({autoInfo.ancestorNotesPaths.length} found).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="layer-notes-reselect-btn"
+                  onClick={() => setSelectedContextFiles(autoInfo.selectedPaths)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/70 transition-colors cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                  Re-select expected files
+                </button>
+              </div>
+              {missingReq.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="layer-notes-missing-expected"
+                  className="rounded border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200"
+                >
+                  Missing expected files for this layer:{' '}
+                  <span className="font-mono">
+                    {missingReq.map((m) => m.fileName).join(', ')}
+                  </span>
+                  . Any gaps will be reported outside <span className="font-mono">notes.md</span> after running.
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
         {/* Recommended Context Files for Step / Layer */}
         {instructionDefaults?.recommendedContext &&
           instructionDefaults.recommendedContext.length > 0 && (
@@ -1192,6 +1263,65 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
               })()
             )}
 
+            {/* External Missing Information Notice (strictly outside generated notes.md) */}
+            {activeRun && !isEditingManual && (() => {
+              const missingNotice = parseMissingInfoNotice(activeRun.output);
+              if (missingNotice.items.length === 0) return null;
+              const draftRevision = [
+                'Address the missing information below and emit an updated clean notes.md:',
+                ...missingNotice.items.map((item) => `- ${item}: `),
+              ].join('\n');
+              return (
+                <div
+                  role="alert"
+                  data-testid="layer-notes-missing-info"
+                  className="rounded-md border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Missing Information (not written to notes.md)</span>
+                      </div>
+                      <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                        Add these details directly to <span className="font-mono">notes.md</span> or send them to the AI below to generate a revised file.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onOpenFileEditor && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenFileEditor(stagePath, 'notes.md')}
+                          className="inline-flex items-center gap-1 rounded border border-amber-300 dark:border-amber-700 bg-white/80 dark:bg-slate-900 px-2 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                        >
+                          <FileEdit className="w-3 h-3" aria-hidden="true" />
+                          Edit notes.md
+                        </button>
+                      )}
+                      {interactiveMode && (
+                        <button
+                          type="button"
+                          data-testid="layer-notes-revise-btn"
+                          onClick={() => {
+                            setFollowUpInput(draftRevision);
+                            requestAnimationFrame(() => followUpRef.current?.focus());
+                          }}
+                          className="inline-flex items-center gap-1 rounded bg-amber-700 dark:bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-800 dark:hover:bg-amber-500 cursor-pointer"
+                        >
+                          Revise with AI
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-1 text-xs text-amber-900 dark:text-amber-100">
+                    {missingNotice.items.map((item, idx) => (
+                      <li key={`${idx}-${item.slice(0, 24)}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
+
             {/* Generated Handoff Artifacts */}
             {activeRun?.artifacts && activeRun.artifacts.length > 0 && !isEditingManual && (
               <div
@@ -1319,11 +1449,16 @@ export const AIToolWorkspace: React.FC<AIToolWorkspaceProps> = ({
                   </label>
                   <div className="flex gap-2">
                     <textarea
+                      ref={followUpRef}
                       id="interactive-followup-input"
-                      rows={2}
+                      rows={isLayerNotesBuilder ? 3 : 2}
                       value={followUpInput}
                       onChange={(e) => setFollowUpInput(e.target.value)}
-                      placeholder="Answer the AI's questions, resolve ambiguities, or add author notes..."
+                      placeholder={
+                        isLayerNotesBuilder
+                          ? 'Provide missing details or revision instructions to update notes.md...'
+                          : "Answer the AI's questions, resolve ambiguities, or add author notes..."
+                      }
                       className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                     <button

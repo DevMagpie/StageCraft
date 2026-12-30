@@ -2,6 +2,9 @@ import React, { useMemo } from 'react';
 import { BookmarkCheck, Check, Plus } from 'lucide-react';
 import type { ProjectContextFileEntry, RecommendedContextSpec } from '../shared/types';
 import { normalizeContextPaths } from '../shared/contextPaths';
+import { findRecommendedContextMatch } from '../shared/layerNotesContext';
+
+export { findRecommendedContextMatch };
 
 interface RecommendedContextPanelProps {
   stagePath: string;
@@ -21,96 +24,6 @@ interface ResolvedRecommendation {
 function getBaseName(filePath: string): string {
   const idx = filePath.lastIndexOf('/');
   return idx === -1 ? filePath : filePath.slice(idx + 1);
-}
-
-function isSameOrAncestorStage(candidateStagePath: string, currentStagePath: string): boolean {
-  if (!candidateStagePath) return true;
-  if (!currentStagePath) return false;
-  return candidateStagePath === currentStagePath || currentStagePath.startsWith(`${candidateStagePath}/`);
-}
-
-function matchesSourceLayer(candidateStagePath: string, sourceLayer: string, currentStagePath: string): boolean {
-  if (sourceLayer === 'Root') return candidateStagePath === '';
-  if (sourceLayer === 'Current Stage') return candidateStagePath === currentStagePath;
-  if (!sourceLayer.startsWith('St_')) return false;
-  if (!candidateStagePath) return false;
-  const segments = candidateStagePath.split('/');
-  for (let i = 0; i < segments.length - 1; i += 2) {
-    if (segments[i] === sourceLayer) {
-      return i === segments.length - 2;
-    }
-  }
-  return false;
-}
-
-function scoreCandidate(
-  file: ProjectContextFileEntry,
-  spec: RecommendedContextSpec,
-  currentStagePath: string,
-  exactCase: boolean
-): number {
-  const inSourceLayer = matchesSourceLayer(file.stagePath, spec.sourceLayer, currentStagePath);
-  const inCurrentStage = file.stagePath === currentStagePath;
-  const isAncestor = isSameOrAncestorStage(file.stagePath, currentStagePath);
-
-  // Strict scoping for layer-local recommendations
-  if (spec.sourceLayer === 'Current Stage' && !inCurrentStage) return -1;
-  if (spec.sourceLayer === 'Root' && file.stagePath !== '') return -1;
-
-  // For specific upstream/sibling stage layers (e.g. St_0, St_11), require matching that layer
-  if (spec.sourceLayer.startsWith('St_') && !inSourceLayer) return -1;
-
-  let score = exactCase ? 1000 : 0;
-  if (file.sourceType === 'stage-file') score += 200;
-  const depth = file.stagePath ? file.stagePath.split('/').length : 0;
-
-  if (inSourceLayer && isAncestor) {
-    score += 500 + depth;
-  } else if (inSourceLayer) {
-    // Prefer closest sibling branch (sharing longest stage-path prefix)
-    const curParts = currentStagePath ? currentStagePath.split('/') : [];
-    const candParts = file.stagePath ? file.stagePath.split('/') : [];
-    let shared = 0;
-    while (shared < curParts.length && shared < candParts.length && curParts[shared] === candParts[shared]) {
-      shared += 1;
-    }
-    score += 300 + shared * 10;
-  } else if (inCurrentStage) {
-    score += 300;
-  } else if (file.stagePath === '') {
-    score += 150;
-  } else {
-    score += 50;
-  }
-
-  return score;
-}
-
-export function findRecommendedContextMatch(
-  spec: RecommendedContextSpec,
-  availableFiles: ProjectContextFileEntry[],
-  currentStagePath: string
-): ProjectContextFileEntry | null {
-  const targetExact = spec.fileName;
-  const targetLower = spec.fileName.toLowerCase();
-
-  let best: ProjectContextFileEntry | null = null;
-  let bestScore = -1;
-
-  for (const file of availableFiles) {
-    const base = getBaseName(file.relativePath);
-    const exactCase = base === targetExact;
-    if (!exactCase && base.toLowerCase() !== targetLower) {
-      continue;
-    }
-    const score = scoreCandidate(file, spec, currentStagePath, exactCase);
-    if (score >= 0 && score > bestScore) {
-      bestScore = score;
-      best = file;
-    }
-  }
-
-  return best;
 }
 
 export const RecommendedContextPanel: React.FC<RecommendedContextPanelProps> = ({

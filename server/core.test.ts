@@ -2307,6 +2307,149 @@ test('empty and whitespace-only context files are excluded from loader, beat aut
   }
 });
 
+test('layer_notes_builder auto-selects expected layer files + ancestor notes.md, keeps missing-info outside notes.md, and reconciles registry.yaml', async () => {
+  const {
+    LAYER_NOTES_TOOL_ID,
+    parseMissingInfoNotice,
+    selectLayerNotesAutoContext,
+  } = await import('../src/shared/layerNotesContext');
+  const { extractGeneratedArtifacts, getStepArtifactSpecs } = await import('./artifacts');
+  const { buildInstructionDefaults } = await import('./instructions');
+  const { DEFAULT_REGISTRY, ensureRegistryYaml } = await import('./registry');
+
+  // 1. ensureRegistryYaml reconciles layer_notes_builder into an older v2 registry.yaml without losing customizations
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-layernotes-'));
+  try {
+    const legacyV2 = structuredClone(DEFAULT_REGISTRY);
+    const genStage = legacyV2.stages.find((s) => s.id === 'St_Gen')!;
+    genStage.tools = genStage.tools.filter((t) => t.id !== LAYER_NOTES_TOOL_ID);
+    const singleShot = genStage.tools.find((t) => t.id === 'single_shot_ai')!;
+    singleShot.disabled = true;
+    const YAML = (await import('yaml')).default;
+    await fs.writeFile(path.join(tmpDir, 'registry.yaml'), YAML.stringify(legacyV2), 'utf8');
+
+    const reconciled = await ensureRegistryYaml(tmpDir);
+    const recGen = reconciled.stages.find((s) => s.id === 'St_Gen')!;
+    assert.ok(recGen.tools.some((t) => t.id === LAYER_NOTES_TOOL_ID));
+    assert.equal(recGen.tools.find((t) => t.id === 'single_shot_ai')?.disabled, true);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // 2. selectLayerNotesAutoContext selects expected non-empty files + ancestor notes.md, skips empty & current/descendant notes.md
+  const available = [
+    { relativePath: 'notes.md', name: 'notes.md', stagePath: '', sourceType: 'stage-file' as const, sizeBytes: 42, modifiedAt: '' },
+    { relativePath: 'St_0/0/premise.md', name: 'premise.md', stagePath: 'St_0/0', sourceType: 'stage-file' as const, sizeBytes: 120, modifiedAt: '' },
+    { relativePath: 'St_0/0/style_guide.md', name: 'style_guide.md', stagePath: 'St_0/0', sourceType: 'stage-file' as const, sizeBytes: 0, modifiedAt: '' },
+    { relativePath: 'St_0/0/notes.md', name: 'notes.md', stagePath: 'St_0/0', sourceType: 'stage-file' as const, sizeBytes: 55, modifiedAt: '' },
+    { relativePath: 'St_0/0/St_1/0/notes.md', name: 'notes.md', stagePath: 'St_0/0/St_1/0', sourceType: 'stage-file' as const, sizeBytes: 88, modifiedAt: '' },
+    { relativePath: 'St_0/0/St_1/0/St_4/0/notes.md', name: 'notes.md', stagePath: 'St_0/0/St_1/0/St_4/0', sourceType: 'stage-file' as const, sizeBytes: 90, modifiedAt: '' },
+  ];
+  const st1Specs = [
+    { fileName: 'premise.md', sourceLayer: 'St_0', reason: 'Foundation' },
+    { fileName: 'style_guide.md', sourceLayer: 'St_0', reason: 'Voice', optional: true },
+    { fileName: 'macro_narrative.md', sourceLayer: 'St_1', reason: 'Outline' },
+    { fileName: 'notes.md', sourceLayer: 'Current Stage', reason: 'Local notes', optional: true },
+  ];
+  const selection = selectLayerNotesAutoContext('St_0/0/St_1/0', st1Specs, available);
+  assert.deepEqual(selection.expectedMatchedPaths, ['St_0/0/premise.md']);
+  assert.deepEqual(selection.ancestorNotesPaths, ['notes.md', 'St_0/0/notes.md']);
+  assert.deepEqual(selection.selectedPaths, ['St_0/0/premise.md', 'notes.md', 'St_0/0/notes.md']);
+  assert.deepEqual(selection.skippedEmptyPaths, ['St_0/0/style_guide.md']);
+  assert.deepEqual(
+    selection.missingExpected.map((m) => m.fileName),
+    ['style_guide.md', 'macro_narrative.md']
+  );
+
+  // 3. parseMissingInfoNotice & extractGeneratedArtifacts strip missing-info strictly outside notes.md
+  const rawWithFence = [
+    '### Draft Output',
+    '```artifact:notes.md',
+    '# Layer Notes',
+    '',
+    'Clean synthesized facts only.',
+    '```',
+    '```missing-info',
+    '- Clarify antagonist motive for Act 2.',
+    '- Confirm timeline gap between chapters.',
+    '```',
+  ].join('\n');
+  const parsed = parseMissingInfoNotice(rawWithFence);
+  assert.deepEqual(parsed.items, [
+    'Clarify antagonist motive for Act 2.',
+    'Confirm timeline gap between chapters.',
+  ]);
+  const specs = getStepArtifactSpecs(LAYER_NOTES_TOOL_ID, 'To_');
+  const extracted = extractGeneratedArtifacts(rawWithFence, specs);
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0].spec.fileName, 'notes.md');
+  assert.ok(extracted[0].content.includes('Clean synthesized facts only.'));
+  assert.ok(!extracted[0].content.includes('antagonist motive'));
+
+  // Fallback without artifact fence still strips WARNING: lines from notes.md
+  const fallbackRaw = 'WARNING: Missing setting rules.\n- Need magic cost limit.\n\n# Clean Notes\n\nHarbor storm scene.';
+  const fallbackExtracted = extractGeneratedArtifacts(fallbackRaw, specs);
+  assert.ok(fallbackExtracted[0].content.includes('Harbor storm scene.'));
+  assert.ok(!fallbackExtracted[0].content.includes('WARNING:'));
+  assert.ok(!fallbackExtracted[0].content.includes('magic cost limit'));
+
+  // 4. buildInstructionDefaults & LoremIpsumBackend support full initial -> revision resolution loop
+  const inst = buildInstructionDefaults({
+    registry: DEFAULT_REGISTRY,
+    settings: {
+      values: {
+        backend: 'lorem_ipsum',
+        model: 'lorem-editorial-v1',
+        temperature: 0.7,
+        num_ctx: 4096,
+        max_tokens: 1024,
+        keep_alive: '5m',
+        system_prompt: 'Base.',
+      },
+      provenance: {},
+      ancestorScopes: [],
+    },
+    toolId: LAYER_NOTES_TOOL_ID,
+    prefix: 'To_',
+    stagePath: 'St_0/0/St_1/0',
+    interactiveMode: true,
+  });
+  assert.equal(inst.expectedArtifacts?.[0]?.fileName, 'notes.md');
+  assert.ok(inst.taskInstruction.includes('Missing Information Notice'));
+
+  const mock = new LoremIpsumBackend('lorem_ipsum', { default_model: 'lorem-editorial-v1' });
+  const initialRes = await mock.generate({
+    model: 'lorem-editorial-v1',
+    systemPrompt: inst.taskInstruction,
+    contextFiles: [{ name: 'St_0/0/premise.md', content: 'Premise text.' }],
+    prompt: '',
+    history: [],
+    temperature: 0.7,
+    numCtx: 4096,
+    maxTokens: 512,
+  });
+  assert.ok(parseMissingInfoNotice(initialRes.output).items.length > 0);
+  const initialNotes = extractGeneratedArtifacts(initialRes.output, specs)[0].content;
+  assert.ok(initialNotes.includes('St_0/0/premise.md'));
+  assert.ok(!initialNotes.includes('missing-info'));
+
+  const revisedRes = await mock.generate({
+    model: 'lorem-editorial-v1',
+    systemPrompt: inst.taskInstruction,
+    contextFiles: [{ name: 'St_0/0/premise.md', content: 'Premise text.' }],
+    prompt: 'Address the missing information below and emit an updated clean notes.md: Stakes escalate at dawn.',
+    history: [{ role: 'assistant', content: initialRes.output, timestamp: new Date().toISOString() }],
+    temperature: 0.7,
+    numCtx: 4096,
+    maxTokens: 512,
+  });
+  assert.equal(parseMissingInfoNotice(revisedRes.output).items.length, 0);
+  assert.ok(
+    extractGeneratedArtifacts(revisedRes.output, specs)[0].content.includes('Stakes escalate at dawn')
+  );
+});
+
+
 
 
 

@@ -4,6 +4,7 @@ import {
   FolderPlus,
   Layers,
   MessageSquareText,
+  NotebookPen,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -305,6 +306,24 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                       >
                         <MessageSquareText className="w-3 h-3" aria-hidden="true" />
                         Notes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenTool({
+                            stagePath: node.stagePath,
+                            toolId: 'layer_notes_builder',
+                            toolLabel: 'Layer Notes Builder',
+                            kind: 'interactive-notes-ai',
+                            prefix: 'To_',
+                          })
+                        }
+                        title={`Open Layer Notes Builder in ${node.label}`}
+                        aria-label={`Open Layer Notes Builder in ${node.label}`}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <NotebookPen className="w-3 h-3" aria-hidden="true" />
+                        Auto Notes
                       </button>
                     </>
                   )}

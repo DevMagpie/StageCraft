@@ -7,6 +7,7 @@ import type {
   RunArtifactRecord,
   SavedRunRecord,
 } from '../src/shared/types.ts';
+import { parseMissingInfoNotice } from '../src/shared/layerNotesContext.ts';
 import {
   assertPathInside,
   resolveStageDirectory,
@@ -457,6 +458,19 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
       primary: true,
     },
   ],
+
+  // Generic St_Gen tool — Layer Notes Builder
+  layer_notes_builder: [
+    {
+      fileName: 'notes.md',
+      label: 'Layer Notes',
+      format: 'markdown',
+      description:
+        'Clean synthesized notes file for this layer. Exclude missing-information notices, warnings, and questions from this file.',
+      downstreamLayers: ['Current Stage'],
+      primary: true,
+    },
+  ],
 };
 
 export function getStepArtifactSpecs(toolId: string, prefix?: 'To_' | 'Sp_'): ArtifactSpec[] {
@@ -637,8 +651,9 @@ export function extractGeneratedArtifacts(
     }
   }
 
-  const cleanNarrativeFallback =
-    stripArtifactFences(outputWithoutThink) || outputWithoutThink.trim();
+  const cleanNarrativeFallback = parseMissingInfoNotice(
+    stripArtifactFences(outputWithoutThink) || outputWithoutThink.trim()
+  ).cleanedOutput;
 
   return specs.map((spec) => {
     const explicit = parsedByName.get(spec.fileName);
@@ -657,7 +672,15 @@ export function extractGeneratedArtifacts(
           fallbackGenerated: true,
         };
       }
-      return { spec, content: explicit, fallbackGenerated: false };
+      const sanitizedExplicit =
+        spec.fileName === 'notes.md'
+          ? parseMissingInfoNotice(explicit).cleanedOutput.trim()
+          : explicit.trim();
+      return {
+        spec,
+        content: sanitizedExplicit ? `${sanitizedExplicit}\n` : explicit,
+        fallbackGenerated: false,
+      };
     }
 
     // Fallback when model didn't wrap output in ```artifact:<filename>

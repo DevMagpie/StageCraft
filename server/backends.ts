@@ -369,87 +369,151 @@ export class LoremIpsumBackend implements LLMBackend {
         ? `> Prompt focus: ${trimmedPrompt.slice(0, 140)}`
         : '> Prompt focus: (No initial user input — running from instructions and context)';
 
-      // Detect required handoff artifacts declared by the step instruction contract
+      const isLayerNotesTask = request.systemPrompt.includes('Missing Information Notice');
+      const isRevisionResolved =
+        promptLower.includes('address the missing') ||
+        promptLower.includes('[resolved]') ||
+        promptLower.includes('[no-gaps]');
+
       const artifactBlocks: string[] = [];
-      const reqSectionIdx = request.systemPrompt.indexOf('Required Handoff Artifacts');
-      if (reqSectionIdx !== -1) {
-        const section = request.systemPrompt.slice(reqSectionIdx);
-        const lineRe = /^-\s+([A-Za-z0-9._-]+)\s+\((markdown|yaml|text),\s+for\s+([^)]+)\):\s*(.*)$/gm;
-        let m: RegExpExecArray | null;
-        while ((m = lineRe.exec(section)) !== null) {
-          const [, fileName, format, downstream, desc] = m;
-          const cleanFocus = trimmedPrompt
-            ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 140)
-            : 'Run from instructions and attached context';
-          let blockBody = '';
-          if (fileName === 'story_beats.yaml') {
-            blockBody = [
-              'beats:',
-              '  - index: 0',
-              '    title: "Opening Grounding Beat"',
-              `    intent: "Establish immediate scene pressure around: ${cleanFocus.replace(/"/g, "'")}"`,
-              '    activeCharacters:',
-              '      - "Maren Solis"',
-              '    cues:',
-              '      - "salt air"',
-              '      - "low brass light"',
-              '    targetWords: 180',
-              '  - index: 1',
-              '    title: "Escalating Discovery Beat"',
-              '    intent: "Surface the core obstacle and sharpen character tension without premature resolution."',
-              '    activeCharacters:',
-              '      - "Maren Solis"',
-              '      - "Capt. Tomas Vane"',
-              '    cues:',
-              '      - "clipped pause"',
-              '      - "ledger entry"',
-              '    targetWords: 200',
-              '  - index: 2',
-              '    title: "Closing Turn Beat"',
-              '    intent: "End on a concrete yes-but outcome that hands off cleanly to the next scene."',
-              '    activeCharacters:',
-              '      - "Maren Solis"',
-              '    cues:',
-              '      - "distant foghorn"',
-              '      - "locked chart drawer"',
-              '    targetWords: 190',
-            ].join('\n');
-          } else if (format === 'yaml') {
-            blockBody = [
-              `artifact: "${fileName}"`,
-              `downstream_layers: [${downstream.split(',').map((d) => `"${d.trim()}"`).join(', ')}]`,
-              `focus: "${cleanFocus.replace(/"/g, "'")}"`,
-              'status: "draft"',
-              'entries:',
-              `  - id: "${fileName.replace(/\W+/g, '_')}_01"`,
-              `    summary: "${(desc || 'Primary handoff entry').replace(/"/g, "'")}"`,
-              '    continuity_note: "Aligned with attached upstream context."',
-              `  - id: "${fileName.replace(/\W+/g, '_')}_02"`,
-              '    summary: "Secondary milestone or detail queued for downstream expansion."',
-              '    continuity_note: "Verify against sibling stage notes before finalizing."',
-            ].join('\n');
-          } else {
-            blockBody = [
-              `# ${fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}`,
-              '',
-              `> Handoff target: ${downstream}`,
-              `> Focus: ${cleanFocus}`,
-              '',
-              body,
-              '',
-              `## Next-Layer Handoff Notes`,
-              `- ${desc || 'Carry forward core facts and tone constraints to the next layer.'}`,
-              `- ${contextSummary}`,
-            ].join('\n');
+      let externalMissingBlock = '';
+
+      if (isLayerNotesTask) {
+        const sources =
+          nonEmptyContextFiles.length > 0
+            ? nonEmptyContextFiles.map((f) => `- \`${f.name}\``).join('\n')
+            : '- (No non-empty context files attached yet)';
+        const cleanFocus = trimmedPrompt
+          ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 180)
+          : 'Synthesized from expected layer files and ancestor notes.';
+        const notesLines = [
+          '# Layer Notes',
+          '',
+          `> Focus: ${cleanFocus}`,
+          '',
+          '## Source Context Reviewed',
+          sources,
+          '',
+          '## Key Decisions & Continuity',
+          '- Core intent and constraints carried forward from the attached upstream files.',
+          '- Maintain voice, stakes, and canon boundaries established in previous layers.',
+          ...(isRevisionResolved
+            ? [
+                '',
+                '## Author Additions',
+                `- Incorporated author clarification: ${cleanFocus}`,
+              ]
+            : []),
+        ];
+        artifactBlocks.push(`\`\`\`artifact:notes.md\n${notesLines.join('\n')}\n\`\`\``);
+
+        if (!isRevisionResolved) {
+          const gapItems =
+            nonEmptyContextFiles.length === 0
+              ? [
+                  'No non-empty upstream files were attached — add expected layer files or describe the core goal for this layer.',
+                  'Confirm the primary conflict, tone, or target outcome before finalizing these notes.',
+                ]
+              : [
+                  'Confirm whether any character motivations or world constraints should shift at this layer.',
+                  'Specify any key reveal, prop, or pacing target not explicitly covered in the attached files.',
+                ];
+          externalMissingBlock = [
+            '```missing-info',
+            ...gapItems.map((item) => `- ${item}`),
+            '```',
+          ].join('\n');
+        }
+      } else {
+        // Detect required handoff artifacts declared by the step instruction contract
+        const reqSectionIdx = request.systemPrompt.indexOf('Required Handoff Artifacts');
+        if (reqSectionIdx !== -1) {
+          const section = request.systemPrompt.slice(reqSectionIdx);
+          const lineRe = /^-\s+([A-Za-z0-9._-]+)\s+\((markdown|yaml|text),\s+for\s+([^)]+)\):\s*(.*)$/gm;
+          let m: RegExpExecArray | null;
+          while ((m = lineRe.exec(section)) !== null) {
+            const [, fileName, format, downstream, desc] = m;
+            const cleanFocus = trimmedPrompt
+              ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 140)
+              : 'Run from instructions and attached context';
+            let blockBody = '';
+            if (fileName === 'story_beats.yaml') {
+              blockBody = [
+                'beats:',
+                '  - index: 0',
+                '    title: "Opening Grounding Beat"',
+                `    intent: "Establish immediate scene pressure around: ${cleanFocus.replace(/"/g, "'")}"`,
+                '    activeCharacters:',
+                '      - "Maren Solis"',
+                '    cues:',
+                '      - "salt air"',
+                '      - "low brass light"',
+                '    targetWords: 180',
+                '  - index: 1',
+                '    title: "Escalating Discovery Beat"',
+                '    intent: "Surface the core obstacle and sharpen character tension without premature resolution."',
+                '    activeCharacters:',
+                '      - "Maren Solis"',
+                '      - "Capt. Tomas Vane"',
+                '    cues:',
+                '      - "clipped pause"',
+                '      - "ledger entry"',
+                '    targetWords: 200',
+                '  - index: 2',
+                '    title: "Closing Turn Beat"',
+                '    intent: "End on a concrete yes-but outcome that hands off cleanly to the next scene."',
+                '    activeCharacters:',
+                '      - "Maren Solis"',
+                '    cues:',
+                '      - "distant foghorn"',
+                '      - "locked chart drawer"',
+                '    targetWords: 190',
+              ].join('\n');
+            } else if (format === 'yaml') {
+              blockBody = [
+                `artifact: "${fileName}"`,
+                `downstream_layers: [${downstream.split(',').map((d) => `"${d.trim()}"`).join(', ')}]`,
+                `focus: "${cleanFocus.replace(/"/g, "'")}"`,
+                'status: "draft"',
+                'entries:',
+                `  - id: "${fileName.replace(/\W+/g, '_')}_01"`,
+                `    summary: "${(desc || 'Primary handoff entry').replace(/"/g, "'")}"`,
+                '    continuity_note: "Aligned with attached upstream context."',
+                `  - id: "${fileName.replace(/\W+/g, '_')}_02"`,
+                '    summary: "Secondary milestone or detail queued for downstream expansion."',
+                '    continuity_note: "Verify against sibling stage notes before finalizing."',
+              ].join('\n');
+            } else {
+              blockBody = [
+                `# ${fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}`,
+                '',
+                `> Handoff target: ${downstream}`,
+                `> Focus: ${cleanFocus}`,
+                '',
+                body,
+                '',
+                `## Next-Layer Handoff Notes`,
+                `- ${desc || 'Carry forward core facts and tone constraints to the next layer.'}`,
+                `- ${contextSummary}`,
+              ].join('\n');
+            }
+            artifactBlocks.push(`\`\`\`artifact:${fileName}\n${blockBody}\n\`\`\``);
           }
-          artifactBlocks.push(`\`\`\`artifact:${fileName}\n${blockBody}\n\`\`\``);
         }
       }
 
-      const assembledOutput =
-        artifactBlocks.length > 0
-          ? `${heading}\n\n${promptEcho}\n\n${body}\n\n${artifactBlocks.join('\n\n')}\n\n*${contextSummary}*`
-          : `${heading}\n\n${promptEcho}\n\n${body}\n\n*${contextSummary}*`;
+      const sections = [heading, promptEcho];
+      if (!isLayerNotesTask) {
+        sections.push(body);
+      }
+      if (artifactBlocks.length > 0) {
+        sections.push(...artifactBlocks);
+      }
+      if (externalMissingBlock) {
+        sections.push(externalMissingBlock);
+      }
+      sections.push(`*${contextSummary}*`);
+      const assembledOutput = sections.join('\n\n');
 
       if (promptLower.includes('[think]')) {
         const thinkBlock = [
