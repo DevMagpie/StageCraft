@@ -10,8 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "docker-up": "CACHE_BUST=$(date +%s) docker compose up --build",
-    "docker-up-d": "CACHE_BUST=$(date +%s) docker compose up --build -d"
+    "docker-up": "CACHE_BUST=$(date +%s) docker compose up --build --force-recreate",
+    "docker-up-d": "CACHE_BUST=$(date +%s) docker compose up --build --force-recreate -d"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
