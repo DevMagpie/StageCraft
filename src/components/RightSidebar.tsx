@@ -13,7 +13,9 @@ import type {
   BackendStatusSummary,
   ContextBreakdown,
   EffectiveSettings,
+  OverrideTarget,
   ProjectAuthorshipManifest,
+  RegistryConfig,
   SettingValueMap,
   WorkspaceTab,
 } from '../shared/types';
@@ -22,12 +24,18 @@ import { ContextMeter } from './ContextMeter';
 
 interface RightSidebarProps {
   activeTab: WorkspaceTab | null;
+  activeStagePath?: string;
+  registry?: RegistryConfig | null;
   settings: EffectiveSettings | null;
   backends: BackendStatusSummary | null;
   authorship?: ProjectAuthorshipManifest | null;
   contextBreakdown: ContextBreakdown | null;
   isSavingOverride: boolean;
-  onSaveOverride: (scopePath: string, updates: SettingValueMap) => Promise<void>;
+  onSaveOverride: (
+    scopePath: string,
+    updates: SettingValueMap,
+    targetScope?: OverrideTarget
+  ) => Promise<void>;
   onRefreshBackends?: () => Promise<void>;
   onUpdateKeepAlive?: (keepAlive: string, backendId?: string) => Promise<void>;
   onLoadModel?: (
@@ -37,6 +45,33 @@ interface RightSidebarProps {
   ) => Promise<{ loaded: string; keepAlive: string; loadDurationMs?: number }>;
   onUnloadModel?: (backendId: string, model?: string) => Promise<void>;
   onRescanAuthorship?: () => Promise<void>;
+}
+
+function decodeOverrideTarget(encoded: string): OverrideTarget {
+  if (encoded.startsWith('family:')) {
+    const id = encoded.slice('family:'.length).trim();
+    if (id) return { kind: 'family', id };
+  }
+  if (encoded.startsWith('stage:')) {
+    const id = encoded.slice('stage:'.length).trim();
+    if (id) return { kind: 'stage', id };
+  }
+  return { kind: 'all' };
+}
+
+function formatRuleTargetLabel(
+  target: OverrideTarget,
+  registry?: RegistryConfig | null
+): string {
+  if (target.kind === 'family') {
+    const fam = registry?.families?.find((f) => f.id === target.id);
+    return fam ? `${fam.label} (${fam.id})` : target.id;
+  }
+  if (target.kind === 'stage') {
+    const st = registry?.stages.find((s) => s.id === target.id);
+    return st ? `${st.id} — ${st.label}` : target.id;
+  }
+  return 'All layers';
 }
 
 const KEEP_ALIVE_PRESETS = ['0', '5m', '15m', '30m', '1h', '-1'];
@@ -87,6 +122,8 @@ function resolveSyncedModelDraft(
 
 export const RightSidebar: React.FC<RightSidebarProps> = ({
   activeTab,
+  activeStagePath,
+  registry,
   settings,
   backends,
   authorship,
@@ -103,6 +140,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const [draftValue, setDraftValue] = useState<string>('');
   const [pairedModelDraft, setPairedModelDraft] = useState<string>('');
   const [scopePath, setScopePath] = useState<string>('');
+  const [targetScopeKey, setTargetScopeKey] = useState<string>('all');
 
   const [keepAliveDraft, setKeepAliveDraft] = useState<string>(
     backends?.defaultKeepAlive ?? '5m'
@@ -116,10 +154,13 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   const [backendError, setBackendError] = useState<string | null>(null);
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
 
+  const currentStagePath = activeStagePath ?? activeTab?.stagePath ?? '';
+
   useEffect(() => {
-    setScopePath(activeTab?.stagePath ?? '');
+    setScopePath(currentStagePath);
+    setTargetScopeKey('all');
     setEditingKey(null);
-  }, [activeTab?.id, activeTab?.stagePath]);
+  }, [activeTab?.id, currentStagePath]);
 
   useEffect(() => {
     if (backends?.defaultKeepAlive) {
@@ -157,7 +198,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
   const startEditing = (key: string, currentVal: string | number | boolean) => {
     setEditingKey(key);
-    setScopePath(activeTab?.stagePath ?? '');
+    setScopePath(currentStagePath);
+    setTargetScopeKey('all');
     const raw = String(currentVal ?? '');
 
     if (key === 'backend') {
@@ -190,6 +232,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   };
 
   const submitOverride = async (key: string) => {
+    const targetScope = decodeOverrideTarget(targetScopeKey);
+
     if (key === 'backend') {
       const nextBackendId = draftValue.trim();
       const nextBackend = backends?.backends.find((b) => b.id === nextBackendId);
@@ -200,14 +244,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       if (syncedModel) {
         updates.model = syncedModel;
       }
-      await onSaveOverride(scopePath, updates);
+      await onSaveOverride(scopePath, updates, targetScope);
       setEditingKey(null);
       return;
     }
 
     if (key === 'model') {
       const syncedModel = resolveSyncedModelDraft(activeBackendInfo, draftValue);
-      await onSaveOverride(scopePath, { model: syncedModel });
+      await onSaveOverride(scopePath, { model: syncedModel }, targetScope);
       setEditingKey(null);
       return;
     }
@@ -220,12 +264,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
     } else if (key === 'keep_alive') {
       parsed = draftValue.trim();
     }
-    await onSaveOverride(scopePath, { [key]: parsed });
+    await onSaveOverride(scopePath, { [key]: parsed }, targetScope);
     setEditingKey(null);
   };
 
-  const clearOverride = async (key: string, clearScopePath: string) => {
-    await onSaveOverride(clearScopePath, { [key]: undefined });
+  const clearOverride = async (
+    key: string,
+    clearScopePath: string,
+    targetScope?: OverrideTarget
+  ) => {
+    await onSaveOverride(clearScopePath, { [key]: null }, targetScope);
     setEditingKey(null);
   };
 
@@ -236,7 +284,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       String(settings?.values.model ?? '')
     );
     if (!syncedModel) return;
-    await onSaveOverride(activeTab?.stagePath ?? '', { model: syncedModel });
+    await onSaveOverride(currentStagePath, { model: syncedModel });
   };
 
   const handleRefreshBackends = async () => {
@@ -345,7 +393,13 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           <span>Tab Inspector</span>
         </div>
         <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-          {activeTab ? `${activeTab.title} · ${activeTab.stagePath || 'Project Root'}` : 'No active tab'}
+          {activeTab
+            ? !currentStagePath
+              ? `${activeTab.title} · Project Root`
+              : activeTab.title.endsWith(`· ${currentStagePath}`)
+                ? activeTab.title
+                : `${activeTab.title} · ${currentStagePath}`
+            : 'No active tab'}
         </div>
       </div>
 
@@ -762,8 +816,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                           <button
                             type="button"
                             disabled={isSavingOverride}
-                            onClick={() => clearOverride(def.key, prov.sourcePath)}
-                            title={`Clear override at ${prov.sourcePath || 'Project Root'}`}
+                            onClick={() =>
+                              clearOverride(def.key, prov.sourcePath, prov.overrideTarget)
+                            }
+                            title={`Clear ${formatRuleTargetLabel(
+                              prov.overrideTarget ?? { kind: 'all' },
+                              registry
+                            )} override at ${prov.sourcePath || 'Project Root'}`}
+                            data-testid={`revert-override-${def.key}`}
                             className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" aria-hidden="true" />
@@ -808,7 +868,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                           </div>
                         )}
                         {prov && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          <div
+                            data-testid={`setting-provenance-${def.key}`}
+                            className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug"
+                          >
                             <span
                               className={
                                 prov.sourceLayer === 'override'
@@ -819,7 +882,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                               }
                             >
                               {prov.sourceLayer === 'override'
-                                ? 'Folder Override'
+                                ? prov.overrideTarget?.kind === 'stage'
+                                  ? 'Layer Override'
+                                  : prov.overrideTarget?.kind === 'family'
+                                    ? 'Family Override'
+                                    : 'Folder Override'
                                 : prov.sourceLayer === 'template'
                                   ? 'Like-With-Like Template'
                                   : prov.sourceLayer === 'global'
@@ -937,6 +1004,118 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
                             ))}
                           </select>
                         </div>
+
+                        <div>
+                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Target layer or family
+                          </label>
+                          <select
+                            aria-label="Target layer or family"
+                            data-testid={`override-target-select-${def.key}`}
+                            value={targetScopeKey}
+                            onChange={(e) => setTargetScopeKey(e.target.value)}
+                            className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100"
+                          >
+                            <option value="all">All layers under this folder</option>
+                            {(registry?.families ?? []).filter((f) => f.id !== 'StageGeneral').length >
+                              0 && (
+                              <optgroup label="Stage Families">
+                                {(registry?.families ?? [])
+                                  .filter((f) => f.id !== 'StageGeneral')
+                                  .map((fam) => (
+                                    <option key={fam.id} value={`family:${fam.id}`}>
+                                      {fam.label} ({fam.id})
+                                    </option>
+                                  ))}
+                              </optgroup>
+                            )}
+                            {(registry?.stages ?? []).filter((s) => !s.hidden && s.id !== 'St_Gen')
+                              .length > 0 && (
+                              <optgroup label="Layer IDs">
+                                {(registry?.stages ?? [])
+                                  .filter((s) => !s.hidden && s.id !== 'St_Gen')
+                                  .map((st) => (
+                                    <option key={st.id} value={`stage:${st.id}`}>
+                                      {st.id} — {st.label}
+                                    </option>
+                                  ))}
+                              </optgroup>
+                            )}
+                          </select>
+                        </div>
+
+                        {(() => {
+                          const rulesAtScope = settings.scopedRules?.[scopePath];
+                          if (!rulesAtScope) return null;
+                          const entries: Array<{
+                            key: string;
+                            target: OverrideTarget;
+                            label: string;
+                            value: string;
+                          }> = [];
+                          if (rulesAtScope.general[def.key] !== undefined) {
+                            entries.push({
+                              key: 'all',
+                              target: { kind: 'all' },
+                              label: 'All layers',
+                              value: String(rulesAtScope.general[def.key]),
+                            });
+                          }
+                          for (const [famId, map] of Object.entries(rulesAtScope.families)) {
+                            if (map[def.key] !== undefined) {
+                              entries.push({
+                                key: `family:${famId}`,
+                                target: { kind: 'family', id: famId },
+                                label: formatRuleTargetLabel({ kind: 'family', id: famId }, registry),
+                                value: String(map[def.key]),
+                              });
+                            }
+                          }
+                          for (const [stId, map] of Object.entries(rulesAtScope.stages)) {
+                            if (map[def.key] !== undefined) {
+                              entries.push({
+                                key: `stage:${stId}`,
+                                target: { kind: 'stage', id: stId },
+                                label: stId,
+                                value: String(map[def.key]),
+                              });
+                            }
+                          }
+                          if (entries.length === 0) return null;
+                          return (
+                            <div
+                              data-testid={`existing-rules-${def.key}`}
+                              className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2 space-y-1"
+                            >
+                              <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                Saved in {scopePath || 'Project Root'}
+                              </div>
+                              {entries.map((rule) => (
+                                <div
+                                  key={rule.key}
+                                  className="flex items-center justify-between gap-2 text-[10px]"
+                                >
+                                  <span className="truncate text-slate-700 dark:text-slate-300">
+                                    <span className="font-medium text-amber-700 dark:text-amber-400">
+                                      {rule.label}
+                                    </span>
+                                    {': '}
+                                    <span className="font-mono">{rule.value}</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={isSavingOverride}
+                                    onClick={() => clearOverride(def.key, scopePath, rule.target)}
+                                    data-testid={`clear-rule-${def.key}-${rule.key}`}
+                                    className="text-red-600 dark:text-red-400 hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })()}
 
                         <button
                           type="button"

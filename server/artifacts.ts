@@ -139,12 +139,46 @@ export const STEP_ARTIFACT_CONTRACTS: Record<string, ArtifactSpec[]> = {
       primary: true,
     },
   ],
-  Sp_3_CharacterBible: [
+  Sp_3_CoreCharacterList: [
     {
-      fileName: 'character_bible.md',
-      label: 'Character Bible',
+      fileName: 'core_characters.md',
+      label: 'Core Character List',
       format: 'markdown',
-      description: 'Character arcs, motives, relationships, secrets, and voice markers.',
+      description:
+        'Minimal character roster containing only name, role(s), core relationships, and 1–2 sentence essentials per character.',
+      downstreamLayers: ['St_3', 'St_6', 'St_9'],
+      primary: true,
+    },
+  ],
+  Sp_3_CharacterExpansion: [
+    {
+      fileName: 'char_profile.md',
+      label: 'Expanded Character Profile',
+      format: 'markdown',
+      description:
+        'Expanded dedicated dossier for a single character (use Character Studio to save directly as char_<name>.md).',
+      downstreamLayers: ['St_3', 'St_6', 'St_9'],
+      primary: true,
+    },
+  ],
+  Sp_3_IntegrationReview: [
+    {
+      fileName: 'character_integration_review.md',
+      label: 'Integration Review Notes',
+      format: 'markdown',
+      description:
+        'One-to-one pairwise discrepancy notes comparing one character file against one other character file.',
+      downstreamLayers: ['St_3'],
+      primary: true,
+    },
+  ],
+  Sp_3_CharacterRevision: [
+    {
+      fileName: 'char_revision_notes.md',
+      label: 'Character Revision (Future)',
+      format: 'markdown',
+      description:
+        'Planned future step for applying integration review notes back into individual character files.',
       downstreamLayers: ['St_6', 'St_9'],
       primary: true,
     },

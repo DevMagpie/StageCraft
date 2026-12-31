@@ -206,27 +206,56 @@ export const STEP_RECOMMENDED_CONTEXT: Record<string, RecommendedContextSpec[]> 
       optional: true,
     },
   ],
-  Sp_3_CharacterBible: [
+  Sp_3_CoreCharacterList: [
     {
       fileName: 'premise.md',
       sourceLayer: 'St_0',
-      reason: 'Root character drives and flaws in the central thematic tension.',
+      reason: 'Keep each character’s core role and tension anchored to the premise.',
     },
     {
       fileName: 'macro_narrative.md',
       sourceLayer: 'St_1',
-      reason: 'Map major roles and arc transformations across the story spine.',
-    },
-    {
-      fileName: 'world_pillars.md',
-      sourceLayer: 'St_1',
-      reason: 'Keep character backgrounds and capabilities grounded in world rules.',
+      reason: 'Identify essential named roles across the macro narrative.',
     },
     {
       fileName: 'plot_points.md',
       sourceLayer: 'St_2',
-      reason: 'Capture cast needs for specific turning points and subplots.',
+      reason: 'Ensure every major milestone has its necessary cast members listed.',
       optional: true,
+    },
+  ],
+  Sp_3_CharacterExpansion: [
+    {
+      fileName: 'core_characters.md',
+      sourceLayer: 'St_3',
+      reason: 'Start from the character’s 1–2 sentence core blurb and relationships.',
+    },
+    {
+      fileName: 'world_index.md',
+      sourceLayer: 'St_3',
+      reason: 'Ground background, occupation, and faction ties in established world canon.',
+      optional: true,
+    },
+    {
+      fileName: 'premise.md',
+      sourceLayer: 'St_0',
+      reason: 'Align personal flaws and drives with book-level themes.',
+      optional: true,
+    },
+  ],
+  Sp_3_IntegrationReview: [
+    {
+      fileName: 'core_characters.md',
+      sourceLayer: 'St_3',
+      reason: 'Verify pairwise details against the concise roster roles (use Character Studio for strict 1-to-1 file checks).',
+      optional: true,
+    },
+  ],
+  Sp_3_CharacterRevision: [
+    {
+      fileName: 'character_integration_review.md',
+      sourceLayer: 'St_3',
+      reason: 'Planned future step: pull pairwise discrepancy notes to revise character files.',
     },
   ],
   Sp_3_CanonAudit: [
@@ -236,9 +265,15 @@ export const STEP_RECOMMENDED_CONTEXT: Record<string, RecommendedContextSpec[]> 
       reason: 'Cross-check setting rules, factions, and timeline entries for conflicts.',
     },
     {
-      fileName: 'character_bible.md',
+      fileName: 'core_characters.md',
       sourceLayer: 'St_3',
-      reason: 'Check character motivations, relationships, and knowledge limits.',
+      reason: 'Check concise character roles and relationships against world canon.',
+    },
+    {
+      fileName: 'character_integration_review.md',
+      sourceLayer: 'St_3',
+      reason: 'Include unresolved 1-to-1 character discrepancies in the canon audit.',
+      optional: true,
     },
     {
       fileName: 'world_pillars.md',

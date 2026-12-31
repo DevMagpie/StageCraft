@@ -33,6 +33,7 @@ import {
   createChildStage,
   createProject,
   deleteStageLayer,
+  getStageEffectiveSettings,
   listProjectContextFiles,
   listStageFiles,
   listToolRuns,
@@ -2447,6 +2448,513 @@ test('layer_notes_builder auto-selects expected layer files + ancestor notes.md,
   assert.ok(
     extractGeneratedArtifacts(revisedRes.output, specs)[0].content.includes('Stakes escalate at dawn')
   );
+});
+
+test('targeted layer and family overrides obey tiered precedence, beat general ancestor overrides, and allow direct opt-out', () => {
+  const baseLayers = [
+    {
+      stagePath: 'St_0/0',
+      label: 'St_0/0',
+      values: { model: 'model-general', temperature: 0.6 },
+      families: {
+        StageOutline: { model: 'model-outline', temperature: 0.45 },
+      },
+      stages: {
+        St_12: { model: 'model-prose', temperature: 0.85 },
+      },
+    },
+    {
+      stagePath: 'St_0/0/St_4/0',
+      label: 'St_4/0',
+      values: { model: 'model-arc' },
+    },
+  ];
+
+  // St_7/0 is in StageOutline family -> higher family rule beats intermediate general rule
+  const chapterOutline = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'default-m' },
+    'St_0/0/St_4/0/St_7/0',
+    baseLayers,
+    [],
+    {},
+    { targetStageId: 'St_7', targetFamilyId: 'StageOutline' }
+  );
+  assert.equal(chapterOutline.values.model, 'model-outline');
+  assert.equal(chapterOutline.provenance.model.overrideTarget?.kind, 'family');
+  assert.equal(chapterOutline.provenance.model.sourcePath, 'St_0/0');
+
+  // St_8/0 is in StagePlotPoints family -> deepest general ancestor (St_4/0) wins
+  const chapterPlot = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'default-m' },
+    'St_0/0/St_4/0/St_8/0',
+    baseLayers,
+    [],
+    {},
+    { targetStageId: 'St_8', targetFamilyId: 'StagePlotPoints' }
+  );
+  assert.equal(chapterPlot.values.model, 'model-arc');
+  assert.equal(chapterPlot.provenance.model.overrideTarget?.kind, 'all');
+  assert.equal(chapterPlot.provenance.model.sourcePath, 'St_0/0/St_4/0');
+
+  // St_12/0 under St_4/0 -> higher targeted St_12 rule beats intermediate general rule
+  const proseInherited = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'default-m' },
+    'St_0/0/St_4/0/St_7/0/St_12/0',
+    baseLayers,
+    [],
+    {},
+    { targetStageId: 'St_12', targetFamilyId: 'StageProse' }
+  );
+  assert.equal(proseInherited.values.model, 'model-prose');
+  assert.equal(proseInherited.values.temperature, 0.85);
+  assert.equal(proseInherited.provenance.model.overrideTarget?.kind, 'stage');
+  assert.equal(proseInherited.provenance.model.sourcePath, 'St_0/0');
+
+  // Deeper targeted St_12 rule at St_7/0 beats St_0/0's St_12 rule
+  const withDeeperStageRule = [
+    ...baseLayers,
+    {
+      stagePath: 'St_0/0/St_4/0/St_7/0',
+      label: 'St_0/0/St_4/0/St_7/0',
+      values: {},
+      stages: { St_12: { model: 'model-chapter-prose' } },
+    },
+  ];
+  const proseChapterRefined = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'default-m' },
+    'St_0/0/St_4/0/St_7/0/St_12/0',
+    withDeeperStageRule,
+    [],
+    {},
+    { targetStageId: 'St_12', targetFamilyId: 'StageProse' }
+  );
+  assert.equal(proseChapterRefined.values.model, 'model-chapter-prose');
+  assert.equal(proseChapterRefined.provenance.model.sourcePath, 'St_0/0/St_4/0/St_7/0');
+
+  // Direct override on St_12/0 itself beats inherited targeted St_12 rule
+  const withDirectOverride = [
+    ...withDeeperStageRule,
+    {
+      stagePath: 'St_0/0/St_4/0/St_7/0/St_12/0',
+      label: 'St_0/0/St_4/0/St_7/0/St_12/0',
+      values: { model: 'model-scene-special' },
+    },
+  ];
+  const proseDirect = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'default-m' },
+    'St_0/0/St_4/0/St_7/0/St_12/0',
+    withDirectOverride,
+    [],
+    {},
+    { targetStageId: 'St_12', targetFamilyId: 'StageProse' }
+  );
+  assert.equal(proseDirect.values.model, 'model-scene-special');
+  assert.equal(proseDirect.provenance.model.sourcePath, 'St_0/0/St_4/0/St_7/0/St_12/0');
+  assert.equal(proseDirect.provenance.model.overrideTarget?.kind, 'all');
+
+  // Targeted backend override syncs model to backend default even if intermediate folder sets general model
+  const backendSync = resolveEffectiveSettings(
+    { backend: 'lorem_ipsum', model: 'lorem-editorial-v1' },
+    'St_0/0/St_4/0/St_12/0',
+    [
+      {
+        stagePath: 'St_0/0',
+        label: 'St_0/0',
+        values: {},
+        stages: { St_12: { backend: 'ollama' } },
+      },
+      {
+        stagePath: 'St_0/0/St_4/0',
+        label: 'St_4/0',
+        values: { model: 'lorem-concise-v1' },
+      },
+    ],
+    [],
+    { lorem_ipsum: 'lorem-editorial-v1', ollama: 'llama3.2:latest' },
+    { targetStageId: 'St_12', targetFamilyId: 'StageProse' }
+  );
+  assert.equal(backendSync.values.backend, 'ollama');
+  assert.equal(backendSync.values.model, 'llama3.2:latest');
+  assert.equal(backendSync.provenance.model.isOverride, false);
+});
+
+test('saveStageOverride stores nested families/stages in Ov_settings.yaml, isolates siblings, validates targets, and prunes cleanly on revert', async () => {
+  const { DEFAULT_REGISTRY } = await import('./registry');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-targeted-ov-'));
+  try {
+    await createProject(tmpDir, 'OverrideBook', false);
+    const st0a = await createChildStage(tmpDir, 'OverrideBook', '', 'St_0');
+    const st0b = await createChildStage(tmpDir, 'OverrideBook', '', 'St_0');
+    const st4 = await createChildStage(tmpDir, 'OverrideBook', st0a.stagePath, 'St_4');
+    const st12 = await createChildStage(tmpDir, 'OverrideBook', st4.stagePath, 'St_12');
+
+    // Write backward-compatible flat Ov_settings.yaml first
+    await saveStageOverride(tmpDir, 'OverrideBook', st0a.stagePath, { model: 'general-v1' });
+    await saveStageOverride(
+      tmpDir,
+      'OverrideBook',
+      st0a.stagePath,
+      { model: 'outline-v1', temperature: 0.4 },
+      { kind: 'family', id: 'StageOutline' },
+      DEFAULT_REGISTRY
+    );
+    await saveStageOverride(
+      tmpDir,
+      'OverrideBook',
+      st0a.stagePath,
+      { model: 'prose-v1' },
+      { kind: 'stage', id: 'St_12' },
+      DEFAULT_REGISTRY
+    );
+    await saveStageOverride(tmpDir, 'OverrideBook', st4.stagePath, { model: 'arc-general-v1' });
+
+    // Unknown targets are rejected
+    await assert.rejects(() =>
+      saveStageOverride(
+        tmpDir,
+        'OverrideBook',
+        st0a.stagePath,
+        { model: 'bad' },
+        { kind: 'stage', id: 'St_999' },
+        DEFAULT_REGISTRY
+      )
+    );
+    await assert.rejects(() =>
+      saveStageOverride(
+        tmpDir,
+        'OverrideBook',
+        st0a.stagePath,
+        { model: 'bad' },
+        { kind: 'family', id: 'UnknownFamily' },
+        DEFAULT_REGISTRY
+      )
+    );
+
+    // Check physical YAML contains flat key + nested families + nested stages
+    const ovPath = path.join(tmpDir, 'OverrideBook', st0a.stagePath, 'Ov_settings.yaml');
+    const rawYaml = await fs.readFile(ovPath, 'utf8');
+    assert.ok(rawYaml.includes('model: general-v1'));
+    assert.ok(rawYaml.includes('families:'));
+    assert.ok(rawYaml.includes('StageOutline:'));
+    assert.ok(rawYaml.includes('stages:'));
+    assert.ok(rawYaml.includes('St_12:'));
+
+    // Effective settings verify precedence + sibling isolation
+    const defaults = { backend: 'lorem_ipsum', model: 'global-v1', temperature: 0.7 };
+    const proseSettings = await getStageEffectiveSettings(
+      tmpDir,
+      'OverrideBook',
+      st12.stagePath,
+      defaults,
+      DEFAULT_REGISTRY
+    );
+    assert.equal(proseSettings.values.model, 'prose-v1');
+    assert.equal(proseSettings.provenance.model.overrideTarget?.kind, 'stage');
+    assert.equal(proseSettings.scopedRules?.[st0a.stagePath]?.stages?.St_12?.model, 'prose-v1');
+
+    const arcSettings = await getStageEffectiveSettings(
+      tmpDir,
+      'OverrideBook',
+      st4.stagePath,
+      defaults,
+      DEFAULT_REGISTRY
+    );
+    assert.equal(arcSettings.values.model, 'arc-general-v1');
+    assert.equal(arcSettings.values.temperature, 0.4); // from StageOutline family override
+
+    const siblingSettings = await getStageEffectiveSettings(
+      tmpDir,
+      'OverrideBook',
+      st0b.stagePath,
+      defaults,
+      DEFAULT_REGISTRY
+    );
+    assert.equal(siblingSettings.values.model, 'global-v1'); // zero leak from St_0/0 to St_0/1
+
+    // Scoped revert deletes ONLY St_12 rule, preserving general & family rules
+    await saveStageOverride(
+      tmpDir,
+      'OverrideBook',
+      st0a.stagePath,
+      { model: undefined },
+      { kind: 'stage', id: 'St_12' },
+      DEFAULT_REGISTRY
+    );
+    const afterRevertProse = await getStageEffectiveSettings(
+      tmpDir,
+      'OverrideBook',
+      st12.stagePath,
+      defaults,
+      DEFAULT_REGISTRY
+    );
+    assert.equal(afterRevertProse.values.model, 'arc-general-v1');
+    assert.equal(afterRevertProse.scopedRules?.[st0a.stagePath]?.general?.model, 'general-v1');
+    assert.equal(
+      afterRevertProse.scopedRules?.[st0a.stagePath]?.families?.StageOutline?.model,
+      'outline-v1'
+    );
+    assert.equal(afterRevertProse.scopedRules?.[st0a.stagePath]?.stages?.St_12, undefined);
+
+    // Clearing all keys in St_4/0 removes Ov_settings.yaml file cleanly
+    await saveStageOverride(
+      tmpDir,
+      'OverrideBook',
+      st4.stagePath,
+      { model: undefined },
+      { kind: 'all' },
+      DEFAULT_REGISTRY
+    );
+    await assert.rejects(() =>
+      fs.access(path.join(tmpDir, 'OverrideBook', st4.stagePath, 'Ov_settings.yaml'))
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Stage 3 character workflow helpers parse minimal roster, build strict 1-to-1 pairs, classify notes, and render Markdown table', async () => {
+  const {
+    appendCoreCharacterMarkdown,
+    buildCharacterPairs,
+    getCharacterFileName,
+    parseCoreCharactersMarkdown,
+    parseIntegrationReviewSentence,
+    renderIntegrationReviewMarkdown,
+  } = await import('../src/shared/characterWorkflow');
+
+  let md = appendCoreCharacterMarkdown('', {
+    name: 'Mara Vance',
+    blurb: 'Adoptive sister, antagonist, girlfriend of Tracy Davis.',
+  });
+  md = appendCoreCharacterMarkdown(md, {
+    name: 'Tracy Davis',
+    blurb: 'Protagonist, harbor inspector.',
+  });
+  const parsed = parseCoreCharactersMarkdown(md);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].fileName, 'char_mara_vance.md');
+  assert.equal(parsed[0].blurb, 'Adoptive sister, antagonist, girlfriend of Tracy Davis.');
+  assert.equal(getCharacterFileName("O'Brien Jr."), 'char_obrien_jr.md');
+
+  // Bullet fallback parsing
+  const bullets = parseCoreCharactersMarkdown(
+    '- **Devon Hale**: Dock mechanic and secret informant.\n- Nora Lin: Archivist at the tidal station.'
+  );
+  assert.equal(bullets.length, 2);
+  assert.equal(bullets[1].fileName, 'char_nora_lin.md');
+
+  // Strict unique 1-to-1 pairs (3 files => 3 pairs, no self-pairs)
+  const files = ['char_a.md', 'char_b.md', 'char_c.md'];
+  const allPairs = buildCharacterPairs(files);
+  assert.equal(allPairs.length, 3);
+  for (const p of allPairs) {
+    assert.notEqual(p.fileA, p.fileB);
+  }
+  const focused = buildCharacterPairs(files, 'char_b.md');
+  assert.equal(focused.length, 2);
+  assert.ok(focused.every((p) => p.fileA === 'char_b.md' || p.fileB === 'char_b.md'));
+
+  // Sentence parser strips <think> and classifies clear vs conflict
+  const clear = parseIntegrationReviewSentence(
+    '<think>No contradictions found.</think>\nNo discrepancies found.'
+  );
+  assert.equal(clear.status, 'clear');
+  assert.equal(clear.note, 'No discrepancies found.');
+
+  const conflict = parseIntegrationReviewSentence(
+    'Mara describes herself as an only child while Tracy describes her as her adoptive sister. Extra trailing sentence.'
+  );
+  assert.equal(conflict.status, 'conflict');
+  assert.ok(!conflict.note.includes('Extra trailing sentence'));
+
+  const table = renderIntegrationReviewMarkdown([
+    {
+      pairKey: 'char_mara_vance.md__vs__char_tracy_davis.md',
+      fileA: 'char_mara_vance.md',
+      nameA: 'Mara Vance',
+      fileB: 'char_tracy_davis.md',
+      nameB: 'Tracy Davis',
+      status: 'conflict',
+      note: 'Sibling status conflicts.',
+      checkedAt: '2026-12-30T10:00:00Z',
+    },
+  ]);
+  assert.ok(table.includes('| Character A | Character B | Status | Conflict Note | Checked |'));
+  assert.ok(table.includes('Sibling status conflicts.'));
+});
+
+test('characterStore persists dossiers and 1-to-1 integration reviews with mock contradiction detection', async () => {
+  const {
+    buildIntegrationReviewPrompt,
+    getCharacterWorkflowState,
+    readCharacterDossierFile,
+    saveCharacterReviewEntry,
+    updateCharacterReviewEntry,
+  } = await import('./characterStore');
+  const { LoremIpsumBackend } = await import('./backends');
+  const {
+    CHARACTER_REVIEW_MARKDOWN_FILE,
+    CHARACTER_REVIEW_SIDECAR_FILE,
+    parseIntegrationReviewSentence,
+  } = await import('../src/shared/characterWorkflow');
+  const { writeStageFile } = await import('./projectStore');
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-chars-'));
+  try {
+    await createProject(tmpDir, 'CharBook', false);
+    const st3Path = 'St_3/0';
+    const stageDir = path.join(tmpDir, 'CharBook', st3Path);
+    await fs.mkdir(stageDir, { recursive: true });
+
+    await writeStageFile(
+      tmpDir,
+      'CharBook',
+      st3Path,
+      'core_characters.md',
+      '## Mara Vance\nAdoptive sister, antagonist.\n\n## Tracy Davis\nProtagonist, harbor inspector.\n'
+    );
+    await writeStageFile(
+      tmpDir,
+      'CharBook',
+      st3Path,
+      'char_mara_vance.md',
+      '# Mara Vance\nRaised as an only child in Port Veridian.\n'
+    );
+    await writeStageFile(
+      tmpDir,
+      'CharBook',
+      st3Path,
+      'char_tracy_davis.md',
+      '# Tracy Davis\nProtectively watches over her adoptive sister Mara.\n'
+    );
+
+    const charA = await readCharacterDossierFile(tmpDir, 'CharBook', st3Path, 'char_mara_vance.md');
+    const charB = await readCharacterDossierFile(tmpDir, 'CharBook', st3Path, 'char_tracy_davis.md');
+
+    const backend = new LoremIpsumBackend('lorem_ipsum', { enabled: true });
+    const conflictGen = await backend.generate({
+      model: 'lorem-editorial-v1',
+      systemPrompt: buildIntegrationReviewPrompt(charA.characterName, charB.characterName),
+      contextFiles: [
+        { name: charA.fileName, content: charA.content },
+        { name: charB.fileName, content: charB.content },
+      ],
+      prompt: '',
+      history: [],
+      temperature: 0.2,
+      numCtx: 4096,
+      maxTokens: 160,
+    });
+    const parsedConflict = parseIntegrationReviewSentence(conflictGen.output);
+    assert.equal(parsedConflict.status, 'conflict');
+
+    const saved = await saveCharacterReviewEntry(tmpDir, 'CharBook', st3Path, {
+      fileA: charA.fileName,
+      nameA: charA.characterName,
+      fileB: charB.fileName,
+      nameB: charB.characterName,
+      status: parsedConflict.status,
+      note: parsedConflict.note,
+      model: conflictGen.model,
+    });
+
+    // Clear check with [clear]
+    const clearGen = await backend.generate({
+      model: 'lorem-editorial-v1',
+      systemPrompt: buildIntegrationReviewPrompt('A', 'B'),
+      contextFiles: [
+        { name: charA.fileName, content: charA.content },
+        { name: charB.fileName, content: charB.content },
+      ],
+      prompt: '[clear]',
+      history: [],
+      temperature: 0.2,
+      numCtx: 4096,
+      maxTokens: 160,
+    });
+    assert.equal(parseIntegrationReviewSentence(clearGen.output).status, 'clear');
+
+    await updateCharacterReviewEntry(tmpDir, 'CharBook', st3Path, saved.entry.pairKey, {
+      status: 'resolved',
+      note: 'Updated Mara to be adopted at age 10.',
+    });
+
+    const ws = await getCharacterWorkflowState(tmpDir, 'CharBook', st3Path);
+    assert.equal(ws.coreCharacters.length, 2);
+    assert.equal(ws.characterFiles.length, 2);
+    assert.equal(ws.totalUniquePairs, 1);
+    assert.equal(ws.reviews[0].status, 'resolved');
+
+    const mdTable = await fs.readFile(path.join(stageDir, CHARACTER_REVIEW_MARKDOWN_FILE), 'utf8');
+    const sidecar = await fs.readFile(path.join(stageDir, CHARACTER_REVIEW_SIDECAR_FILE), 'utf8');
+    assert.ok(mdTable.includes('Updated Mara to be adopted at age 10.'));
+    assert.ok(sidecar.includes('resolved'));
+
+    // Reject path traversal / non-character filenames
+    await assert.rejects(() =>
+      readCharacterDossierFile(tmpDir, 'CharBook', st3Path, '../core_characters.md')
+    );
+    await assert.rejects(() =>
+      readCharacterDossierFile(tmpDir, 'CharBook', st3Path, 'notes.md')
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureRegistryYaml migrates legacy Sp_3_CharacterBible into the new Stage 3 Character Studio workflow', async () => {
+  const YAML = (await import('yaml')).default;
+  const { ensureRegistryYaml } = await import('./registry');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stagecraft-reg-st3-'));
+  try {
+    const legacy = {
+      version: 2,
+      families: [],
+      stages: [
+        {
+          id: 'St_3',
+          label: 'Character Bibles',
+          description: 'Legacy St_3',
+          family: 'StageWorld',
+          recommendedChildren: [],
+          hidden: false,
+          disabled: false,
+          inheritGeneralTools: true,
+          tools: [],
+          steps: [
+            {
+              id: 'Sp_3_CharacterBible',
+              label: 'Character Bible Build',
+              description: 'Old step',
+              mode: 'sync',
+              toolKind: 'interactive-notes-ai',
+            },
+            {
+              id: 'Sp_3_CanonAudit',
+              label: 'Canon Audit',
+              description: 'Keep me',
+              mode: 'async',
+              toolKind: 'single-shot-ai',
+            },
+          ],
+        },
+      ],
+    };
+    await fs.writeFile(path.join(tmpDir, 'registry.yaml'), YAML.stringify(legacy), 'utf8');
+
+    const migrated = await ensureRegistryYaml(tmpDir);
+    const st3 = migrated.stages.find((s) => s.id === 'St_3');
+    assert.ok(st3, 'Expected St_3 stage');
+    assert.ok(st3.tools.some((t) => t.id === 'character_studio' && t.kind === 'character-workflow'));
+    assert.ok(!st3.steps.some((s) => s.id === 'Sp_3_CharacterBible'));
+    assert.ok(st3.steps.some((s) => s.id === 'Sp_3_CoreCharacterList'));
+    assert.ok(st3.steps.some((s) => s.id === 'Sp_3_CharacterExpansion'));
+    assert.ok(st3.steps.some((s) => s.id === 'Sp_3_IntegrationReview'));
+    assert.ok(st3.steps.some((s) => s.id === 'Sp_3_CharacterRevision' && s.disabled === true));
+    assert.ok(st3.steps.some((s) => s.id === 'Sp_3_CanonAudit'));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });
 
 

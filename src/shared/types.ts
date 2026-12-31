@@ -4,7 +4,8 @@ export type ToolKind =
   | 'single-shot-ai'
   | 'interactive-notes-ai'
   | 'child-stage-creator'
-  | 'beat-prose';
+  | 'beat-prose'
+  | 'character-workflow';
 
 export type StageFamilyId =
   | 'StageGeneral'
@@ -74,15 +75,28 @@ export interface SettingValueMap {
   max_tokens?: number;
   keep_alive?: string | number;
   system_prompt?: string;
-  [key: string]: string | number | boolean | undefined;
+  [key: string]: string | number | boolean | null | undefined;
+}
+
+export type OverrideTarget =
+  | { kind: 'all' }
+  | { kind: 'family'; id: string }
+  | { kind: 'stage'; id: string };
+
+export interface ScopedOverrideRules {
+  general: SettingValueMap;
+  families: Record<string, SettingValueMap>;
+  stages: Record<string, SettingValueMap>;
 }
 
 export interface SettingProvenance {
   value: string | number | boolean;
-  sourceLabel: string; // e.g. 'Global Default (backends.yaml)', 'Template: StageWorldBuilding → St_3 → St_6', 'St_4/0 (Ov_settings.yaml)'
+  sourceLabel: string; // e.g. 'Global Default (backends.yaml)', 'Template: StageWorldBuilding → St_3 → St_6', 'St_0/0 (Ov_settings.yaml → St_12)'
   sourcePath: string; // relative stage path, '' for root, '__global__' for backends.yaml, '__template__:...' for family/stage template
   sourceLayer: 'system' | 'global' | 'template' | 'override';
   isOverride: boolean;
+  overrideTarget?: OverrideTarget;
+  overrideTargetLabel?: string;
 }
 
 export interface EffectiveSettings {
@@ -102,6 +116,7 @@ export interface EffectiveSettings {
     label: string;
     hasOverride: boolean;
   }>;
+  scopedRules?: Record<string, ScopedOverrideRules>;
 }
 
 export type AuthorshipOrigin = 'human' | 'ai' | 'mixed';
@@ -456,4 +471,45 @@ export interface WorkspaceTab {
   toolLabel?: string;
   initialFile?: string;
   initialRunIndex?: number;
+}
+
+export interface CoreCharacterEntry {
+  name: string;
+  slug: string;
+  fileName: string;
+  blurb: string;
+}
+
+export interface CharacterFileRecord {
+  fileName: string;
+  slug: string;
+  characterName: string;
+  wordCount: number;
+  sizeBytes: number;
+  modifiedAt: string;
+  content: string;
+}
+
+export type CharacterReviewStatus = 'conflict' | 'clear' | 'resolved';
+
+export interface CharacterIntegrationReviewEntry {
+  pairKey: string;
+  fileA: string;
+  nameA: string;
+  fileB: string;
+  nameB: string;
+  status: CharacterReviewStatus;
+  note: string;
+  checkedAt: string;
+  model?: string;
+}
+
+export interface CharacterWorkflowState {
+  stagePath: string;
+  coreMarkdown: string;
+  coreCharacters: CoreCharacterEntry[];
+  characterFiles: CharacterFileRecord[];
+  reviews: CharacterIntegrationReviewEntry[];
+  totalUniquePairs: number;
+  reviewMarkdownPath: string;
 }

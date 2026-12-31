@@ -5,9 +5,11 @@ import type {
   ChatMessage,
   DownstreamChangeMode,
   GenerationStreamEvent,
+  OverrideTarget,
   RunStatus,
   SettingValueMap,
 } from './src/shared/types.ts';
+import { formatOverrideTargetLabel, normalizeOverrideTarget } from './server/overrides.ts';
 import { BackendRegistry, GenerationTimeoutError } from './server/backends.ts';
 import {
   applyDownstreamBeatChange,
@@ -19,6 +21,20 @@ import {
   updateBeatRunMeta,
   writeBeatRun,
 } from './server/beatStore.ts';
+import {
+  buildCharacterExpansionPrompt,
+  buildIntegrationReviewPrompt,
+  getCharacterFileName,
+  getCharacterWorkflowState,
+  readCharacterDossierFile,
+  saveCharacterReviewEntry,
+  updateCharacterReviewEntry,
+} from './server/characterStore.ts';
+import {
+  CORE_CHARACTERS_FILE,
+  isCharacterDossierFile,
+  parseIntegrationReviewSentence,
+} from './src/shared/characterWorkflow.ts';
 import {
   AUTHORSHIP_SIDECAR_FILE,
   getOrCreateAuthorshipManifest,
@@ -474,16 +490,20 @@ async function createApp() {
       const scopePath = String(req.body?.scopePath ?? '');
       const targetStagePath = String(req.body?.targetStagePath ?? scopePath);
       const updates = (req.body?.updates ?? {}) as SettingValueMap;
+      const targetScope: OverrideTarget = normalizeOverrideTarget(req.body?.targetScope);
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
 
       const saved = await saveStageOverride(
         PROJECTS_DIR,
         req.params.name,
         scopePath,
-        updates
+        updates,
+        targetScope,
+        registryConfig
       );
 
-      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
-      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
       const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
       const settings = await getStageEffectiveSettings(
         PROJECTS_DIR,
@@ -494,12 +514,21 @@ async function createApp() {
         backendDefaultModels
       );
       const scopeLabel = scopePath || 'Project Root';
+      const familyLabels: Record<string, string> = {};
+      for (const fam of registryConfig.families ?? []) familyLabels[fam.id] = fam.label;
+      const stageLabels: Record<string, string> = {};
+      for (const st of registryConfig.stages) stageLabels[st.id] = st.label;
+      const targetSuffix =
+        saved.targetScope.kind === 'all'
+          ? ''
+          : ` for ${formatOverrideTargetLabel(saved.targetScope, familyLabels, stageLabels)}`;
+
       res.json({
         saved,
         settings,
         commitSuggestion: {
-          recommendedMessage: `Update Ov_settings.yaml at ${scopeLabel}`,
-          summary: `Applied overrides at ${scopeLabel}`,
+          recommendedMessage: `Update Ov_settings.yaml at ${scopeLabel}${targetSuffix}`,
+          summary: `Applied overrides at ${scopeLabel}${targetSuffix}`,
           changedPaths: [saved.relativeToProject],
         },
       });
@@ -1667,6 +1696,328 @@ async function createApp() {
           recommendedMessage: `Assemble scene prose in ${stagePath}`,
           summary: `Updated scene_assembled.md and scene_delta.md`,
           changedPaths: assembled.changedPaths,
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  // Character Workflow (Stage 3 — Core List, Expansion, 1-to-1 Integration Review)
+  app.get('/api/projects/:name/characters', async (req, res) => {
+    try {
+      const stagePath = String(req.query.stagePath ?? '');
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+      res.json({ state });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/characters/core', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const content = String(req.body?.content ?? '');
+      const written = await writeStageFile(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        CORE_CHARACTERS_FILE,
+        content
+      );
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+      res.json({
+        state,
+        commitSuggestion: {
+          recommendedMessage: `Update ${CORE_CHARACTERS_FILE} in ${stagePath || 'Project Root'}`,
+          summary: `Saved Core Character List (${state.coreCharacters.length} character(s))`,
+          changedPaths: [written.relativeToProject],
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/characters/dossier', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const characterName = String(req.body?.characterName ?? '').trim();
+      const rawFileName = String(req.body?.fileName ?? '').trim();
+      const content = String(req.body?.content ?? '');
+      const fileName = rawFileName || getCharacterFileName(characterName);
+      if (!isCharacterDossierFile(fileName)) {
+        res.status(400).json({
+          error: `Invalid character dossier file name "${fileName}". Expected char_<name>.md.`,
+        });
+        return;
+      }
+
+      const written = await writeStageFile(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        fileName,
+        content
+      );
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+      res.json({
+        fileName,
+        state,
+        commitSuggestion: {
+          recommendedMessage: `Save character dossier ${fileName} in ${stagePath || 'Project Root'}`,
+          summary: `Saved ${fileName}`,
+          changedPaths: [written.relativeToProject],
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/characters/expand', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const characterName = String(req.body?.characterName ?? '').trim();
+      if (!characterName) {
+        res.status(400).json({ error: 'characterName is required.' });
+        return;
+      }
+      const blurb = String(req.body?.blurb ?? '').trim();
+      const saveToDisk = Boolean(req.body?.saveToDisk);
+      const fileName = getCharacterFileName(characterName);
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
+      const settings = await getStageEffectiveSettings(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        globalDefaults,
+        registryConfig,
+        backendDefaultModels
+      );
+
+      // Load only concise core_characters.md (empty files are excluded automatically)
+      const loadedContext = await loadProjectContextFiles({
+        projectsDir: PROJECTS_DIR,
+        projectName: req.params.name,
+        stagePath,
+        refs: [CORE_CHARACTERS_FILE],
+        strict: false,
+        preferProjectRoot: true,
+      });
+
+      const expansionTask = buildCharacterExpansionPrompt(characterName, blurb);
+      const systemPrompt = composeSystemInstructions(
+        String(settings.values.system_prompt || ''),
+        expansionTask
+      );
+
+      const backendRegistry = new BackendRegistry(backendsCfg);
+      const backendId = String(settings.values.backend || backendsCfg.active_backend);
+      const backend = backendRegistry.getBackend(backendId);
+      const effectiveModel = String(settings.values.model || '') || backend.defaultModel;
+      logContextDispatch('character_expand', backendId, effectiveModel, loadedContext.loaded);
+      const genResult = await backend.generate({
+        model: effectiveModel,
+        systemPrompt,
+        contextFiles: loadedContext.loaded,
+        prompt:
+          String(req.body?.instructions ?? '').trim() ||
+          `Expand ${characterName} into a detailed dossier.`,
+        history: [],
+        temperature: Number(settings.values.temperature ?? 0.65),
+        numCtx: Number(settings.values.num_ctx ?? 4096),
+        maxTokens: Number(settings.values.max_tokens ?? 1024),
+        keepAlive: String(settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'),
+      });
+
+      const cleanContent =
+        genResult.output.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() + '\n';
+      let changedPaths: string[] = [];
+      if (saveToDisk) {
+        const written = await writeStageFile(
+          PROJECTS_DIR,
+          req.params.name,
+          stagePath,
+          fileName,
+          cleanContent
+        );
+        changedPaths = [written.relativeToProject];
+      }
+
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+
+      res.json({
+        fileName,
+        content: cleanContent,
+        model: genResult.model,
+        saved: saveToDisk,
+        state,
+        ...(saveToDisk
+          ? {
+              commitSuggestion: {
+                recommendedMessage: `Expand character dossier ${fileName}`,
+                summary: `Expanded ${characterName} using ${genResult.model}`,
+                changedPaths,
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/projects/:name/characters/review-pair', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const rawFileA = String(req.body?.fileA ?? '').trim();
+      const rawFileB = String(req.body?.fileB ?? '').trim();
+      if (!rawFileA || !rawFileB || rawFileA === rawFileB) {
+        res.status(400).json({
+          error: 'Two distinct character files (fileA and fileB) are required.',
+        });
+        return;
+      }
+
+      // Strictly 1-to-1: load ONLY these two character files to preserve context space!
+      const [charA, charB] = await Promise.all([
+        readCharacterDossierFile(PROJECTS_DIR, req.params.name, stagePath, rawFileA),
+        readCharacterDossierFile(PROJECTS_DIR, req.params.name, stagePath, rawFileB),
+      ]);
+
+      if (!charA.content.trim() || !charB.content.trim()) {
+        res.status(400).json({
+          error:
+            'Both character files must contain text before running a 1-to-1 integration review.',
+        });
+        return;
+      }
+
+      const backendsCfg = await ensureBackendsYaml(PROJECTS_DIR);
+      const registryConfig = await ensureRegistryYaml(PROJECTS_DIR);
+      const { globalDefaults, backendDefaultModels } = buildBackendDefaults(backendsCfg);
+      const settings = await getStageEffectiveSettings(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        globalDefaults,
+        registryConfig,
+        backendDefaultModels
+      );
+
+      const reviewTask = buildIntegrationReviewPrompt(charA.characterName, charB.characterName);
+      const systemPrompt = composeSystemInstructions(
+        String(settings.values.system_prompt || ''),
+        reviewTask
+      );
+
+      const backendRegistry = new BackendRegistry(backendsCfg);
+      const backendId = String(settings.values.backend || backendsCfg.active_backend);
+      const backend = backendRegistry.getBackend(backendId);
+      const effectiveModel = String(settings.values.model || '') || backend.defaultModel;
+      const pairContextFiles = [
+        { name: charA.fileName, content: charA.content },
+        { name: charB.fileName, content: charB.content },
+      ];
+      logContextDispatch('character_review_pair', backendId, effectiveModel, pairContextFiles);
+      const genResult = await backend.generate({
+        model: effectiveModel,
+        systemPrompt,
+        contextFiles: pairContextFiles,
+        prompt: String(req.body?.prompt ?? '').trim(),
+        history: [],
+        temperature: Math.min(Number(settings.values.temperature ?? 0.3), 0.4),
+        numCtx: Number(settings.values.num_ctx ?? 4096),
+        maxTokens: 160,
+        keepAlive: String(settings.values.keep_alive ?? backend.defaultKeepAlive ?? '5m'),
+      });
+
+      const parsed = parseIntegrationReviewSentence(genResult.output);
+      const saved = await saveCharacterReviewEntry(PROJECTS_DIR, req.params.name, stagePath, {
+        fileA: charA.fileName,
+        nameA: charA.characterName,
+        fileB: charB.fileName,
+        nameB: charB.characterName,
+        status: parsed.status,
+        note: parsed.note,
+        model: genResult.model,
+      });
+
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+
+      res.json({
+        entry: saved.entry,
+        state,
+        commitSuggestion: {
+          recommendedMessage: `Update character integration review (${charA.characterName} vs ${charB.characterName})`,
+          summary: parsed.note,
+          changedPaths: saved.changedPaths,
+        },
+      });
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.put('/api/projects/:name/characters/review', async (req, res) => {
+    try {
+      const stagePath = String(req.body?.stagePath ?? '');
+      const pairKey = String(req.body?.pairKey ?? '').trim();
+      if (!pairKey) {
+        res.status(400).json({ error: 'pairKey is required.' });
+        return;
+      }
+      const updates: { status?: 'conflict' | 'clear' | 'resolved'; note?: string } = {};
+      if (req.body?.status !== undefined) {
+        updates.status = req.body.status;
+      }
+      if (req.body?.note !== undefined) {
+        updates.note = String(req.body.note);
+      }
+
+      const saved = await updateCharacterReviewEntry(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath,
+        pairKey,
+        updates
+      );
+      const state = await getCharacterWorkflowState(
+        PROJECTS_DIR,
+        req.params.name,
+        stagePath
+      );
+      res.json({
+        entry: saved.entry,
+        state,
+        commitSuggestion: {
+          recommendedMessage: `Update integration review note for ${saved.entry.nameA} vs ${saved.entry.nameB}`,
+          summary: `Status: ${saved.entry.status}`,
+          changedPaths: saved.changedPaths,
         },
       });
     } catch (err) {

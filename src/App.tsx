@@ -3,6 +3,7 @@ import { Pin, X } from 'lucide-react';
 import { api } from './api/client';
 import { AIToolWorkspace } from './components/AIToolWorkspace';
 import { BeatProseWorkspace } from './components/BeatProseWorkspace';
+import { CharacterWorkflowWorkspace } from './components/CharacterWorkflowWorkspace';
 import { ChildStageCreatorTool } from './components/ChildStageCreatorTool';
 import { DeleteLayerModal } from './components/DeleteLayerModal';
 import { FileEditorTool } from './components/FileEditorTool';
@@ -243,7 +244,11 @@ export default function App() {
     });
   };
 
-  const handleSaveOverride = async (scopePath: string, updates: SettingValueMap) => {
+  const handleSaveOverride = async (
+    scopePath: string,
+    updates: SettingValueMap,
+    targetScope?: import('./shared/types').OverrideTarget
+  ) => {
     if (!activeProjectName) return;
     setIsSavingOverride(true);
     try {
@@ -251,7 +256,8 @@ export default function App() {
         activeProjectName,
         scopePath,
         inspectorStagePath,
-        updates
+        updates,
+        targetScope
       );
       setEffectiveSettings(res.settings);
       await refreshWorkspace(activeProjectName, false);
@@ -606,6 +612,20 @@ export default function App() {
               />
             )}
 
+            {activeTab?.kind === 'character-workflow' && (
+              <CharacterWorkflowWorkspace
+                key={activeTab.id}
+                projectName={activeProjectName}
+                stagePath={activeTab.stagePath}
+                onMutated={async (suggestion) => {
+                  await refreshWorkspace(activeProjectName, false);
+                  setCommitError(null);
+                  if (suggestion) setCommitSuggestion(suggestion);
+                }}
+                onOpenTool={handleOpenTool}
+              />
+            )}
+
             {activeTab?.kind === 'child-stage-creator' && workspace && (
               <ChildStageCreatorTool
                 projectName={activeProjectName}
@@ -627,6 +647,8 @@ export default function App() {
           <div className="hidden lg:flex h-full">
             <RightSidebar
               activeTab={activeTab}
+              activeStagePath={inspectorStagePath}
+              registry={workspace.registry}
               settings={effectiveSettings}
               backends={workspace.backends}
               authorship={workspace.authorship}
@@ -654,6 +676,8 @@ export default function App() {
             <div className="h-full shadow-xl">
               <RightSidebar
                 activeTab={activeTab}
+                activeStagePath={inspectorStagePath}
+                registry={workspace.registry}
                 settings={effectiveSettings}
                 backends={workspace?.backends ?? null}
                 authorship={workspace?.authorship ?? null}

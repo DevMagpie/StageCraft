@@ -7,6 +7,7 @@ import {
   NotebookPen,
   Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type { StageNode, ToolKind } from '../shared/types';
 
@@ -33,10 +34,10 @@ interface PositionedNode {
   parentY?: number;
 }
 
-const NODE_W = 248;
+const NODE_W = 420;
 const NODE_H = 126;
-const H_GAP = 40;
-const V_GAP = 64;
+const H_GAP = 36;
+const V_GAP = 60;
 
 function computeTreeLayout(root: StageNode): {
   nodes: PositionedNode[];
@@ -87,7 +88,7 @@ function computeTreeLayout(root: StageNode): {
 
   return {
     nodes: placed,
-    width: Math.max(320, totalUnits * (NODE_W + H_GAP) + 48),
+    width: Math.max(NODE_W + 48, totalUnits * (NODE_W + H_GAP) + 48),
     height: Math.max(460, (maxDepth + 1) * (NODE_H + V_GAP) + 48),
   };
 }
@@ -172,6 +173,7 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
               node.toolRunFolders.reduce((a, b) => a + b.runs, 0) +
               node.stepRunFolders.reduce((a, b) => a + b.runs, 0);
             const isBeatProseStage = node.stageId === 'St_12';
+            const isCharacterStage = node.stageId === 'St_3';
 
             return (
               <div
@@ -246,10 +248,30 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                         })
                       }
                       aria-label={`Open Beat-to-Prose Studio in ${node.label}`}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
                     >
-                      <Layers className="w-3 h-3" aria-hidden="true" />
+                      <Layers className="w-3 h-3 shrink-0" aria-hidden="true" />
                       Beats
+                    </button>
+                  ) : null}
+                  {isCharacterStage ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenTool({
+                          stagePath: node.stagePath,
+                          toolId: 'character_studio',
+                          toolLabel: 'Character Studio',
+                          kind: 'character-workflow',
+                          prefix: 'To_',
+                        })
+                      }
+                      title={`Open Character Studio in ${node.label}`}
+                      aria-label={`Open Character Studio in ${node.label}`}
+                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
+                    >
+                      <Users className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      Cast
                     </button>
                   ) : null}
                   <button
@@ -264,9 +286,9 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                     }
                     title={`Open Basic File Editor in ${node.label}`}
                     aria-label={`Open File Editor in ${node.label}`}
-                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
-                    <FileEdit className="w-3 h-3" aria-hidden="true" />
+                    <FileEdit className="w-3 h-3 shrink-0" aria-hidden="true" />
                     Files
                   </button>
                   {!isBeatProseStage && (
@@ -284,9 +306,9 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                         }
                         title={`Open Single-Shot AI in ${node.label}`}
                         aria-label={`Open Single-Shot AI in ${node.label}`}
-                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        <Sparkles className="w-3 h-3" aria-hidden="true" />
+                        <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
                         Shot
                       </button>
                       <button
@@ -302,9 +324,9 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                         }
                         title={`Open Interactive Notes AI in ${node.label}`}
                         aria-label={`Open Interactive Notes AI in ${node.label}`}
-                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        <MessageSquareText className="w-3 h-3" aria-hidden="true" />
+                        <MessageSquareText className="w-3 h-3 shrink-0" aria-hidden="true" />
                         Notes
                       </button>
                       <button
@@ -320,14 +342,14 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                         }
                         title={`Open Layer Notes Builder in ${node.label}`}
                         aria-label={`Open Layer Notes Builder in ${node.label}`}
-                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        <NotebookPen className="w-3 h-3" aria-hidden="true" />
+                        <NotebookPen className="w-3 h-3 shrink-0" aria-hidden="true" />
                         Auto Notes
                       </button>
                     </>
                   )}
-                  <div className="ml-auto flex items-center gap-0.5">
+                  <div className="ml-auto flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
@@ -340,9 +362,9 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                       }
                       title={`Create Child Stage under ${node.label}`}
                       aria-label={`Create Child Stage under ${node.label}`}
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium shrink-0 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 cursor-pointer"
                     >
-                      <FolderPlus className="w-3 h-3" aria-hidden="true" />
+                      <FolderPlus className="w-3 h-3 shrink-0" aria-hidden="true" />
                     </button>
                     {node.stagePath !== '' && (
                       <button
@@ -351,9 +373,9 @@ export const ProjectGraphView: React.FC<ProjectGraphViewProps> = ({
                         title={`Delete layer ${node.label} (${node.stagePath})`}
                         aria-label={`Delete layer ${node.label}`}
                         data-testid={`graph-delete-layer-${node.id}`}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium shrink-0 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 cursor-pointer"
                       >
-                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <Trash2 className="w-3 h-3 shrink-0" aria-hidden="true" />
                       </button>
                     )}
                   </div>

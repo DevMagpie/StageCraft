@@ -3,11 +3,13 @@ import path from 'node:path';
 import YAML from 'yaml';
 import type {
   EffectiveSettings,
+  OverrideTarget,
   ProjectContextFileEntry,
   ProjectSummary,
   RegistryConfig,
   RunStatus,
   SavedRunRecord,
+  ScopedOverrideRules,
   SettingValueMap,
   StageFileEntry,
   StageNode,
@@ -15,7 +17,12 @@ import type {
 } from '../src/shared/types.ts';
 import {
   buildAncestorStagePaths,
+  hasAnyOverrideRule,
+  mergeScopedOverrideRules,
+  normalizeOverrideTarget,
+  parseOverrideYamlDocument,
   resolveEffectiveSettings,
+  serializeOverrideRules,
   type OverrideLayer,
 } from './overrides.ts';
 import {
@@ -860,25 +867,31 @@ export async function loadOverrideLayers(
       .filter((name) => name.startsWith('Ov_') && (name.endsWith('.yaml') || name.endsWith('.yml')))
       .sort();
 
-    const mergedValues: SettingValueMap = {};
+    let mergedRules: ScopedOverrideRules = {
+      general: {},
+      families: {},
+      stages: {},
+    };
     let usedFileName = 'Ov_settings.yaml';
     for (const ovName of ovFiles) {
       usedFileName = ovName;
       try {
         const raw = await fs.readFile(path.join(dir, ovName), 'utf8');
-        const parsed = (YAML.parse(raw) ?? {}) as SettingValueMap;
-        Object.assign(mergedValues, parsed);
+        const parsed = parseOverrideYamlDocument(YAML.parse(raw));
+        mergedRules = mergeScopedOverrideRules(mergedRules, parsed);
       } catch {
         // Ignore malformed YAML file rather than crashing settings view
       }
     }
 
-    if (Object.keys(mergedValues).length > 0) {
+    if (hasAnyOverrideRule(mergedRules)) {
       layers.push({
         stagePath: anc,
         label: anc === '' ? 'Project Root' : anc,
         fileName: usedFileName,
-        values: mergedValues,
+        values: mergedRules.general,
+        families: mergedRules.families,
+        stages: mergedRules.stages,
       });
     }
   }
@@ -897,52 +910,133 @@ export async function getStageEffectiveSettings(
   const stageId = extractStageIdFromPath(targetStagePath);
   const templateResult = resolveStageTemplateChain(registry, stageId);
   const layers = await loadOverrideLayers(projectsDir, projectName, targetStagePath);
+
+  const familyLabels: Record<string, string> = {};
+  for (const fam of registry.families ?? []) {
+    familyLabels[fam.id] = fam.label;
+  }
+  const stageLabels: Record<string, string> = {};
+  for (const st of registry.stages) {
+    stageLabels[st.id] = st.label;
+  }
+
   return resolveEffectiveSettings(
     globalDefaults,
     targetStagePath,
     layers,
     templateResult.inheritanceChain,
-    backendDefaultModels
+    backendDefaultModels,
+    {
+      targetStageId: stageId ?? undefined,
+      targetFamilyId: templateResult.familyId,
+      familyLabels,
+      stageLabels,
+    }
   );
 }
+
+const SAFE_OVERRIDE_TARGET_ID_RE = /^[A-Za-z0-9_]+$/;
 
 export async function saveStageOverride(
   projectsDir: string,
   projectName: string,
   targetScopePath: string,
-  updates: SettingValueMap
-): Promise<{ relativeToProject: string; values: SettingValueMap }> {
+  updates: SettingValueMap,
+  rawTargetScope?: OverrideTarget,
+  registry?: RegistryConfig
+): Promise<{
+  relativeToProject: string;
+  values: SettingValueMap;
+  rules: ScopedOverrideRules;
+  targetScope: OverrideTarget;
+}> {
   const validName = validateProjectName(projectName);
   const projectDir = assertPathInside(projectsDir, path.join(projectsDir, validName));
   const scopeDir = resolveStageDirectory(projectDir, targetScopePath);
   await fs.mkdir(scopeDir, { recursive: true });
   const ovPath = assertPathInside(scopeDir, path.join(scopeDir, 'Ov_settings.yaml'));
 
-  let existing: SettingValueMap = {};
-  try {
-    const raw = await fs.readFile(ovPath, 'utf8');
-    existing = (YAML.parse(raw) ?? {}) as SettingValueMap;
-  } catch {
-    existing = {};
-  }
-
-  for (const [k, v] of Object.entries(updates)) {
-    if (v === null || v === undefined || v === '') {
-      delete existing[k];
-    } else {
-      existing[k] = v;
+  const targetScope = normalizeOverrideTarget(rawTargetScope);
+  if (targetScope.kind === 'family') {
+    if (!SAFE_OVERRIDE_TARGET_ID_RE.test(targetScope.id)) {
+      throw new Error(`Invalid override family ID: ${targetScope.id}`);
+    }
+    if (
+      registry?.families &&
+      !registry.families.some((fam) => fam.id === targetScope.id)
+    ) {
+      throw new Error(`Unknown Stage Family for override: ${targetScope.id}`);
+    }
+  } else if (targetScope.kind === 'stage') {
+    if (!SAFE_OVERRIDE_TARGET_ID_RE.test(targetScope.id)) {
+      throw new Error(`Invalid override layer ID: ${targetScope.id}`);
+    }
+    if (
+      registry &&
+      !registry.stages.some((st) => st.id === targetScope.id)
+    ) {
+      throw new Error(`Unknown Stage Layer ID for override: ${targetScope.id}`);
     }
   }
 
-  if (Object.keys(existing).length === 0) {
+  let rules: ScopedOverrideRules = {
+    general: {},
+    families: {},
+    stages: {},
+  };
+  try {
+    const raw = await fs.readFile(ovPath, 'utf8');
+    rules = parseOverrideYamlDocument(YAML.parse(raw));
+  } catch {
+    rules = { general: {}, families: {}, stages: {} };
+  }
+
+  const applyUpdatesToMap = (bucket: SettingValueMap) => {
+    for (const [k, v] of Object.entries(updates)) {
+      if (k === 'stages' || k === 'families') continue;
+      if (v === null || v === undefined || v === '') {
+        delete bucket[k];
+      } else {
+        bucket[k] = v;
+      }
+    }
+  };
+
+  let targetBucket: SettingValueMap;
+  if (targetScope.kind === 'family') {
+    targetBucket = { ...(rules.families[targetScope.id] ?? {}) };
+    applyUpdatesToMap(targetBucket);
+    if (Object.keys(targetBucket).length === 0) {
+      delete rules.families[targetScope.id];
+    } else {
+      rules.families[targetScope.id] = targetBucket;
+    }
+  } else if (targetScope.kind === 'stage') {
+    targetBucket = { ...(rules.stages[targetScope.id] ?? {}) };
+    applyUpdatesToMap(targetBucket);
+    if (Object.keys(targetBucket).length === 0) {
+      delete rules.stages[targetScope.id];
+    } else {
+      rules.stages[targetScope.id] = targetBucket;
+    }
+  } else {
+    targetBucket = { ...rules.general };
+    applyUpdatesToMap(targetBucket);
+    rules.general = targetBucket;
+  }
+
+  const serialized = serializeOverrideRules(rules);
+  if (Object.keys(serialized).length === 0) {
     await fs.rm(ovPath, { force: true });
   } else {
-    await fs.writeFile(ovPath, YAML.stringify(existing), 'utf8');
+    await fs.writeFile(ovPath, YAML.stringify(serialized), 'utf8');
   }
 
   return {
     relativeToProject: path.relative(projectDir, ovPath),
-    values: existing,
+    values: targetBucket,
+    rules,
+    targetScope,
   };
 }
 

@@ -11,6 +11,7 @@ import {
   Play,
   Sparkles,
   Trash2,
+  Users,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -49,6 +50,8 @@ function getToolIcon(kind: ToolKind) {
       return FolderPlus;
     case 'beat-prose':
       return Layers;
+    case 'character-workflow':
+      return Users;
     default:
       return Wrench;
   }

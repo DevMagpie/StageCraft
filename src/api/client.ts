@@ -1,6 +1,9 @@
 import type {
   BackendStatusSummary,
   BeatWorkspaceState,
+  CharacterIntegrationReviewEntry,
+  CharacterReviewStatus,
+  CharacterWorkflowState,
   ChatMessage,
   ContextBreakdown,
   DownstreamChangeMode,
@@ -8,6 +11,7 @@ import type {
   GenerationStreamEvent,
   GitCommitSuggestion,
   InstructionDefaults,
+  OverrideTarget,
   ProjectAuthorshipManifest,
   ProjectContextFileEntry,
   ProjectSummary,
@@ -241,14 +245,15 @@ export const api = {
     projectName: string,
     scopePath: string,
     targetStagePath: string,
-    updates: SettingValueMap
+    updates: SettingValueMap,
+    targetScope?: OverrideTarget
   ) =>
     requestJson<{
       settings: EffectiveSettings;
       commitSuggestion: GitCommitSuggestion;
     }>(`/api/projects/${encodeURIComponent(projectName)}/overrides`, {
       method: 'PUT',
-      body: JSON.stringify({ scopePath, targetStagePath, updates }),
+      body: JSON.stringify({ scopePath, targetStagePath, updates, targetScope }),
     }),
 
   getInstructions: (
@@ -566,6 +571,98 @@ export const api = {
     }>(`/api/projects/${encodeURIComponent(projectName)}/beats/assemble`, {
       method: 'POST',
       body: JSON.stringify({ stagePath }),
+    }),
+
+  getCharacterWorkflow: (projectName: string, stagePath: string) =>
+    requestJson<{ state: CharacterWorkflowState }>(
+      `/api/projects/${encodeURIComponent(projectName)}/characters?stagePath=${encodeURIComponent(
+        stagePath
+      )}`
+    ),
+
+  saveCoreCharacters: (projectName: string, stagePath: string, content: string) =>
+    requestJson<{ state: CharacterWorkflowState; commitSuggestion: GitCommitSuggestion }>(
+      `/api/projects/${encodeURIComponent(projectName)}/characters/core`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ stagePath, content }),
+      }
+    ),
+
+  saveCharacterDossier: (
+    projectName: string,
+    payload: {
+      stagePath: string;
+      characterName?: string;
+      fileName?: string;
+      content: string;
+    }
+  ) =>
+    requestJson<{
+      fileName: string;
+      state: CharacterWorkflowState;
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/characters/dossier`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  expandCharacter: (
+    projectName: string,
+    payload: {
+      stagePath: string;
+      characterName: string;
+      blurb?: string;
+      instructions?: string;
+      saveToDisk?: boolean;
+    }
+  ) =>
+    requestJson<{
+      fileName: string;
+      content: string;
+      model: string;
+      saved: boolean;
+      state: CharacterWorkflowState;
+      commitSuggestion?: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/characters/expand`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  reviewCharacterPair: (
+    projectName: string,
+    payload: {
+      stagePath: string;
+      fileA: string;
+      fileB: string;
+      prompt?: string;
+    }
+  ) =>
+    requestJson<{
+      entry: CharacterIntegrationReviewEntry;
+      state: CharacterWorkflowState;
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/characters/review-pair`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCharacterReview: (
+    projectName: string,
+    payload: {
+      stagePath: string;
+      pairKey: string;
+      status?: CharacterReviewStatus;
+      note?: string;
+    }
+  ) =>
+    requestJson<{
+      entry: CharacterIntegrationReviewEntry;
+      state: CharacterWorkflowState;
+      commitSuggestion: GitCommitSuggestion;
+    }>(`/api/projects/${encodeURIComponent(projectName)}/characters/review`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
 
   commitGit: (projectName: string, message: string, paths?: string[]) =>

@@ -378,7 +378,71 @@ export class LoremIpsumBackend implements LLMBackend {
       const artifactBlocks: string[] = [];
       let externalMissingBlock = '';
 
-      if (isLayerNotesTask) {
+      const isIntegrationReviewTask =
+        request.systemPrompt.includes('Task: 1-to-1 Integration Review') &&
+        !request.systemPrompt.includes('Required Handoff Artifacts');
+      const isCharacterExpansionTask =
+        request.systemPrompt.includes('Task: Character Expansion') &&
+        !request.systemPrompt.includes('Required Handoff Artifacts');
+      const isCoreCharacterTask = request.systemPrompt.includes('Task: Core Character List');
+
+      if (isIntegrationReviewTask) {
+        const pairMatch = request.systemPrompt.match(
+          /comparing\s+"([^"]+)"\s+and\s+"([^"]+)"/i
+        );
+        const nameA = pairMatch?.[1] ?? (nonEmptyContextFiles[0]?.name ?? 'Character A');
+        const nameB = pairMatch?.[2] ?? (nonEmptyContextFiles[1]?.name ?? 'Character B');
+        const textA = (nonEmptyContextFiles[0]?.content ?? '').toLowerCase();
+        const textB = (nonEmptyContextFiles[1]?.content ?? '').toLowerCase();
+
+        // Surface simple obvious contradictions in test fixtures; otherwise emit a short review sentence.
+        if (promptLower.includes('[clear]') || (textA.includes('consistent') && textB.includes('consistent'))) {
+          output = 'No discrepancies found.';
+        } else if (
+          (textA.includes('only child') && textB.includes('sister')) ||
+          (textB.includes('only child') && textA.includes('sister')) ||
+          (textA.includes('brother') && textB.includes('only child')) ||
+          (textB.includes('brother') && textA.includes('only child'))
+        ) {
+          output = `${nameA} and ${nameB} disagree on sibling status ("only child" vs. having a sibling).`;
+        } else if (
+          (textA.includes('never met') && textB.includes('childhood')) ||
+          (textB.includes('never met') && textA.includes('childhood'))
+        ) {
+          output = `${nameA} and ${nameB} conflict on prior history ("never met" vs. knowing each other since childhood).`;
+        } else {
+          output = `Verify the shared timeline and relationship framing between ${nameA} and ${nameB} for consistency.`;
+        }
+      } else if (isCharacterExpansionTask) {
+        const nameMatch = request.systemPrompt.match(/for\s+"([^"]+)"/i);
+        const charName = nameMatch?.[1] ?? 'Character';
+        const blurbMatch = request.systemPrompt.match(/Core blurb:\s*(.+)/i);
+        const blurb = blurbMatch?.[1]?.trim() ?? 'Essential role and relationships drawn from the core character list.';
+        output = [
+          `# ${charName}`,
+          '',
+          `> Core summary: ${blurb}`,
+          '',
+          '## Role & Relationships',
+          `- ${blurb}`,
+          '- Keep direct relationships aligned with the other files in this stage.',
+          '',
+          '## Background',
+          `- Raised in circumstances shaped by the story’s central conflict; key turning points tie back to upstream premise notes.`,
+          '',
+          '## Motivation & Conflict',
+          `- Driven by a concrete personal need that collides with the plot’s primary stakes.`,
+          '',
+          '## Personality & Voice',
+          '- Distinct speech rhythm, practical decision habits, and one telling physical mannerism.',
+          '',
+          '## Key Secrets or Flaws',
+          '- Holds one private loyalty or blind spot that complicates alliances across later arcs.',
+          '',
+          '## Continuity Notes',
+          `- ${contextSummary}`,
+        ].join('\n');
+      } else if (isLayerNotesTask) {
         const sources =
           nonEmptyContextFiles.length > 0
             ? nonEmptyContextFiles.map((f) => `- \`${f.name}\``).join('\n')
@@ -424,6 +488,17 @@ export class LoremIpsumBackend implements LLMBackend {
             '```',
           ].join('\n');
         }
+      } else if (isCoreCharacterTask) {
+        const coreLines = [
+          '# Core Character List',
+          '',
+          '## Protagonist',
+          'Lead viewpoint character navigating the central conflict. Loyal to a fault and pressured by an old promise.',
+          '',
+          '## Antagonist',
+          'Direct foil driving the opposing agenda. Shares a complicated history with the protagonist.',
+        ];
+        artifactBlocks.push(`\`\`\`artifact:core_characters.md\n${coreLines.join('\n')}\n\`\`\``);
       } else {
         // Detect required handoff artifacts declared by the step instruction contract
         const reqSectionIdx = request.systemPrompt.indexOf('Required Handoff Artifacts');
@@ -502,32 +577,34 @@ export class LoremIpsumBackend implements LLMBackend {
         }
       }
 
-      const sections = [heading, promptEcho];
-      if (!isLayerNotesTask) {
-        sections.push(body);
-      }
-      if (artifactBlocks.length > 0) {
-        sections.push(...artifactBlocks);
-      }
-      if (externalMissingBlock) {
-        sections.push(externalMissingBlock);
-      }
-      sections.push(`*${contextSummary}*`);
-      const assembledOutput = sections.join('\n\n');
+      if (!isIntegrationReviewTask && !isCharacterExpansionTask) {
+        const sections = [heading, promptEcho];
+        if (!isLayerNotesTask && !isCoreCharacterTask) {
+          sections.push(body);
+        }
+        if (artifactBlocks.length > 0) {
+          sections.push(...artifactBlocks);
+        }
+        if (externalMissingBlock) {
+          sections.push(externalMissingBlock);
+        }
+        sections.push(`*${contextSummary}*`);
+        const assembledOutput = sections.join('\n\n');
 
-      if (promptLower.includes('[think]')) {
-        const thinkBlock = [
-          '<think>',
-          trimmedPrompt
-            ? `Considering the author’s prompt: "${trimmedPrompt.slice(0, 120)}".`
-            : 'No initial user prompt provided; running directly from instructions and attached context.',
-          `Checking attached context (${nonEmptyContextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
-          'Structuring the visible response and any required handoff artifacts separately from these reasoning notes.',
-          '</think>',
-        ].join('\n');
-        output = `${thinkBlock}\n\n${assembledOutput}`;
-      } else {
-        output = assembledOutput;
+        if (promptLower.includes('[think]')) {
+          const thinkBlock = [
+            '<think>',
+            trimmedPrompt
+              ? `Considering the author’s prompt: "${trimmedPrompt.slice(0, 120)}".`
+              : 'No initial user prompt provided; running directly from instructions and attached context.',
+            `Checking attached context (${nonEmptyContextFiles.length} file(s)) to avoid inventing unbriefed canon.`,
+            'Structuring the visible response and any required handoff artifacts separately from these reasoning notes.',
+            '</think>',
+          ].join('\n');
+          output = `${thinkBlock}\n\n${assembledOutput}`;
+        } else {
+          output = assembledOutput;
+        }
       }
     }
 

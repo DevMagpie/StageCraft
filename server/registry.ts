@@ -293,7 +293,19 @@ export const DEFAULT_REGISTRY: RegistryConfig = {
       hidden: false,
       disabled: false,
       inheritGeneralTools: true,
-      tools: [],
+      tools: [
+        {
+          id: 'character_studio',
+          label: 'Character Studio',
+          description:
+            'Semi-automatic workspace for Core Character List, Character Expansion, and 1-to-1 Integration Review.',
+          kind: 'character-workflow',
+          outputPrefix: 'To_',
+          hidden: false,
+          disabled: false,
+          recommendedNext: [],
+        },
+      ],
       steps: [
         {
           id: 'Sp_3_WorldIndex',
@@ -303,11 +315,37 @@ export const DEFAULT_REGISTRY: RegistryConfig = {
           toolKind: 'interactive-notes-ai',
         },
         {
-          id: 'Sp_3_CharacterBible',
-          label: 'Character Bible',
-          description: 'Track character arcs, motives, relationships, secrets, and voices.',
+          id: 'Sp_3_CoreCharacterList',
+          label: 'Core Character List',
+          description:
+            'Capture only essential character details (name, role(s), core relationships) in 1–2 sentences per character.',
           mode: 'sync',
           toolKind: 'interactive-notes-ai',
+        },
+        {
+          id: 'Sp_3_CharacterExpansion',
+          label: 'Character Expansion',
+          description:
+            'Expand a minimal blurb from the Core Character List into a dedicated char_<name>.md dossier.',
+          mode: 'sync',
+          toolKind: 'interactive-notes-ai',
+        },
+        {
+          id: 'Sp_3_IntegrationReview',
+          label: 'Integration Review',
+          description:
+            'Compare one character file against one other character file (1-to-1) and record a short sentence about any discrepancy.',
+          mode: 'async',
+          toolKind: 'single-shot-ai',
+        },
+        {
+          id: 'Sp_3_CharacterRevision',
+          label: 'Character Revision (Future)',
+          description:
+            'Planned future step to apply Integration Review conflict notes back into individual character files.',
+          mode: 'sync',
+          toolKind: 'interactive-notes-ai',
+          disabled: true,
         },
         {
           id: 'Sp_3_CanonAudit',
@@ -776,6 +814,8 @@ export async function ensureRegistryYaml(projectsDir: string): Promise<RegistryC
     return DEFAULT_REGISTRY;
   }
 
+  let mutatedRegistry = false;
+
   // Reconcile newly added default St_Gen utility tools into existing v2 registry.yaml
   // without altering existing entries or hidden/disabled customizations.
   const defaultGen = DEFAULT_REGISTRY.stages.find((s) => s.id === 'St_Gen');
@@ -790,12 +830,56 @@ export async function ensureRegistryYaml(projectsDir: string): Promise<RegistryC
       } else {
         existingGen.tools.push(...missingTools.map((t) => ({ ...t })));
       }
-      const header =
-        '# Stagecraft Stage, Step, and Tool Registry (v2 — St_0..St_12 Like-With-Like Templates)\n' +
-        '# Code/template defaults inherit via `family` and `extends`. Project data nests strictly under physical parents.\n' +
-        '# Set hidden: true or disabled: true on any stage, step, or tool to hide or disable it in the UI.\n\n';
-      await fs.writeFile(filePath, header + YAML.stringify(parsed), 'utf8');
+      mutatedRegistry = true;
     }
+  }
+
+  // Reconcile St_3 Character Bible replacement -> Core Character List, Character Expansion,
+  // Integration Review, Character Revision (Future), and Character Studio meta-tool.
+  const defaultSt3 = DEFAULT_REGISTRY.stages.find((s) => s.id === 'St_3');
+  const existingSt3 = parsed.stages.find((s) => s.id === 'St_3');
+  if (defaultSt3 && existingSt3) {
+    if (!Array.isArray(existingSt3.tools)) existingSt3.tools = [];
+    const existingToolIds = new Set(existingSt3.tools.map((t) => t.id));
+    for (const tool of defaultSt3.tools) {
+      if (!existingToolIds.has(tool.id)) {
+        existingSt3.tools.push({ ...tool });
+        mutatedRegistry = true;
+      }
+    }
+
+    if (Array.isArray(existingSt3.steps)) {
+      const hasNewSteps = existingSt3.steps.some((s) => s.id === 'Sp_3_CoreCharacterList');
+      const oldBibleIdx = existingSt3.steps.findIndex((s) => s.id === 'Sp_3_CharacterBible');
+      const newCharSteps = defaultSt3.steps.filter((s) =>
+        [
+          'Sp_3_CoreCharacterList',
+          'Sp_3_CharacterExpansion',
+          'Sp_3_IntegrationReview',
+          'Sp_3_CharacterRevision',
+        ].includes(s.id)
+      );
+
+      if (!hasNewSteps && oldBibleIdx >= 0) {
+        existingSt3.steps.splice(oldBibleIdx, 1, ...newCharSteps.map((s) => ({ ...s })));
+        mutatedRegistry = true;
+      } else {
+        const existingStepIds = new Set(existingSt3.steps.map((s) => s.id));
+        const missingSteps = newCharSteps.filter((s) => !existingStepIds.has(s.id));
+        if (missingSteps.length > 0) {
+          existingSt3.steps.push(...missingSteps.map((s) => ({ ...s })));
+          mutatedRegistry = true;
+        }
+      }
+    }
+  }
+
+  if (mutatedRegistry) {
+    const header =
+      '# Stagecraft Stage, Step, and Tool Registry (v2 — St_0..St_12 Like-With-Like Templates)\n' +
+      '# Code/template defaults inherit via `family` and `extends`. Project data nests strictly under physical parents.\n' +
+      '# Set hidden: true or disabled: true on any stage, step, or tool to hide or disable it in the UI.\n\n';
+    await fs.writeFile(filePath, header + YAML.stringify(parsed), 'utf8');
   }
 
   return parsed;
